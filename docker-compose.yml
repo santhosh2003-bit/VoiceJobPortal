@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: voicehire
+      POSTGRES_USER: voicehire
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voicehire_local}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voicehire -d voicehire"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      DATABASE_URL: postgresql://voicehire:${POSTGRES_PASSWORD:-voicehire_local}@db:5432/voicehire
+      VOICEHIRE_SECRET: ${VOICEHIRE_SECRET:-local-docker-change-this-secret}
+      VOICEHIRE_CORS_ORIGINS: ${VOICEHIRE_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      WISPR_API_KEY: ${WISPR_API_KEY:-}
+      COHERE_API_KEY: ${COHERE_API_KEY:-}
+      COHERE_MODEL: ${COHERE_MODEL:-command-a-plus-05-2026}
+      PDFLATEX_PATH: ${PDFLATEX_PATH:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - resume_data:/app/data/resumes
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  resume_data:

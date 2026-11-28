@@ -1,0 +1,331 @@
+"""VoiceHire API.
+
+Run (from the backend folder):  uvicorn app.main:app --reload --port 8000
+Docs:                            http://127.0.0.1:8000/docs
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import assistant, nlp, recommendations, resume as resume_service, stt
+from . import jobs as repo
+from .config import CORS_ORIGINS, FRONTEND_DIST
+from .db import connect, get_db, init_db
+from .security import create_token, decode_token, hash_password, verify_password
+from .seed import seed
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    conn = connect()
+    try:
+        seed(conn)
+        nlp.refresh_vocab(conn)
+        stt.refresh_dictionary(conn)
+    finally:
+        conn.close()
+    yield
+
+
+app = FastAPI(
+    title="VoiceHire API",
+    version="1.0.0",
+    description="Job portal API with a voice assistant that turns spoken sentences into job filters.",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"],
+    expose_headers=["X-Resume-Id"],
+)
+
+_bearer = HTTPBearer(auto_error=False)
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+# ------------------------------------------------------------ models
+class RegisterIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+    email: str = Field(..., max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginIn(BaseModel):
+    email: str = Field(..., max_length=120)
+    password: str = Field(..., max_length=128)
+
+
+class AssistantIn(BaseModel):
+    text: str = Field(..., max_length=500, description="What the user said (speech-to-text result)")
+    filters: dict[str, Any] | None = Field(None, description="Filters currently applied in the UI")
+    result_ids: list[int] = Field(default_factory=list, max_length=200, description="Job ids in on-screen order")
+    current_job_id: int | None = Field(None, description="Job open in the detail panel, if any")
+    voice: bool = Field(False, description="Whether this request came from speech input")
+
+
+class ResumeProfileIn(BaseModel):
+    full_name: str = Field("", max_length=160)
+    email: str = Field("", max_length=160)
+    phone: str = Field("", max_length=80)
+    location: str = Field("", max_length=160)
+    linkedin: str = Field("", max_length=300)
+    github: str = Field("", max_length=300)
+    portfolio: str = Field("", max_length=300)
+    education: str = Field("", max_length=3000)
+    skills: str = Field("", max_length=6000)
+    experience: str = Field("", max_length=12000)
+    projects: str = Field("", max_length=12000)
+
+
+class JobFeedbackIn(BaseModel):
+    rating: Literal[-1, 1] = Field(..., description="1 = good fit, -1 = not for me")
+
+
+class ApplyIn(BaseModel):
+    resume_id: int | None = Field(None, ge=1)
+
+
+class ParseIn(BaseModel):
+    text: str = Field(..., max_length=500)
+
+
+class TranscribeIn(BaseModel):
+    audio: str = Field(..., max_length=12_000_000, description="Base64 16 kHz mono 16-bit PCM WAV")
+    language: str | None = Field("en", max_length=10, description="e.g. en or en-IN; empty = auto-detect")
+
+
+# ------------------------------------------------------------ auth
+def current_user(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    payload = decode_token(creds.credentials) if creds else None
+    if not payload:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+    row = conn.execute("SELECT id, name, email FROM users WHERE id = ?", (int(payload["sub"]),)).fetchone()
+    if not row:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+    return dict(row)
+
+
+def _session(user: dict) -> dict:
+    return {"token": create_token(user["id"], user["name"]), "user": {k: user[k] for k in ("id", "name", "email")}}
+
+
+@app.get("/api/health", tags=["system"])
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.post("/api/auth/register", tags=["auth"], status_code=201)
+def register(body: RegisterIn, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    email = body.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(422, "Please enter a valid email address.")
+    try:
+        cur = conn.execute(
+            "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?) RETURNING id",
+            (body.name.strip(), email, hash_password(body.password)),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "An account with this email already exists.") from None
+    except Exception as exc:
+        from psycopg2 import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(409, "An account with this email already exists.") from None
+        raise
+    return _session({"id": cur.fetchone()[0], "name": body.name.strip(), "email": email})
+
+
+@app.post("/api/auth/login", tags=["auth"])
+def login(body: LoginIn, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    row = conn.execute(
+        "SELECT id, name, email, password_hash FROM users WHERE email = ?", (body.email.strip().lower(),)
+    ).fetchone()
+    if not row or not verify_password(body.password, row["password_hash"]):
+        raise HTTPException(401, "Invalid email or password.")
+    return _session(dict(row))
+
+
+@app.get("/api/auth/me", tags=["auth"])
+def me(user: dict = Depends(current_user)) -> dict:
+    return user
+
+
+# ------------------------------------------------------------ jobs
+@app.get("/api/meta", tags=["jobs"])
+def meta(_: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    return repo.meta(conn)
+
+
+@app.get("/api/jobs", tags=["jobs"])
+def list_jobs(
+    q: str | None = Query(None, description="Keyword: title, company, category or skill"),
+    role: str | None = Query(None, description="Role words matched against title and category"),
+    category: str | None = None,
+    location: str | None = Query(None, description="Comma-separated cities"),
+    work_mode: str | None = Query(None, description="On-site, Hybrid or Remote"),
+    job_type: str | None = Query(None, description="Full-time, Part-time, Contract or Internship"),
+    level: str | None = None,
+    experience: float | None = Query(None, ge=0, le=40, description="Years of experience the candidate has"),
+    experience_max: float | None = Query(None, ge=0, le=40),
+    min_salary: float | None = Query(None, ge=0, le=500, description="Lakhs per annum"),
+    max_salary: float | None = Query(None, ge=0, le=500),
+    skills: str | None = Query(None, description="Comma-separated skills (all must match)"),
+    company: str | None = None,
+    posted_within: int | None = Query(None, ge=1, le=365, description="Days"),
+    sort: str | None = Query(None, description="relevance, latest, salary_desc or salary_asc"),
+    limit: int = Query(100, ge=1, le=200),
+    user: dict = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    f = repo.clean_filters(dict(
+        q=q, role=role, category=category, location=location, work_mode=work_mode, job_type=job_type,
+        level=level, experience=experience, experience_max=experience_max, min_salary=min_salary,
+        max_salary=max_salary, skills=skills, company=company, posted_within=posted_within, sort=sort,
+    ))
+    total, found = repo.search_jobs(conn, f, user["id"], limit)
+    return {"total": total, "jobs": found, "filters": f}
+
+
+@app.get("/api/jobs/{job_id}", tags=["jobs"])
+def job_detail(job_id: int, user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    job = repo.get_job(conn, job_id, user["id"])
+    if not job:
+        raise HTTPException(404, "Job not found.")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/apply", tags=["applications"])
+def apply_job(job_id: int, body: ApplyIn | None = None, user: dict = Depends(current_user),
+              conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    if not repo.job_exists(conn, job_id):
+        raise HTTPException(404, "Job not found.")
+    resume_id = body.resume_id if body else None
+    if resume_id is not None and not resume_service.saved_file(conn, user, resume_id):
+        raise HTTPException(404, "Saved resume not found.")
+    created = repo.apply(conn, user["id"], job_id, resume_id)
+    return {"job_id": job_id, "applied": True, "already_applied": not created, "resume_id": resume_id}
+
+
+@app.get("/api/applications", tags=["applications"])
+def my_applications(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> list[dict]:
+    return repo.applications(conn, user["id"])
+
+
+@app.get("/api/recommendations/status", tags=["recommendations"])
+def recommendation_status(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    return recommendations.status(conn, user["id"])
+
+
+@app.post("/api/jobs/{job_id}/feedback", tags=["recommendations"])
+def job_feedback(job_id: int, body: JobFeedbackIn, user: dict = Depends(current_user),
+                 conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    if not repo.job_exists(conn, job_id):
+        raise HTTPException(404, "Job not found.")
+    model_status = recommendations.save_feedback(conn, user["id"], job_id, body.rating)
+    return {"job_id": job_id, "rating": body.rating, **model_status}
+
+
+@app.get("/api/resume/profile", tags=["resume"])
+def resume_profile(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    return resume_service.get_profile(conn, user)
+
+
+@app.put("/api/resume/profile", tags=["resume"])
+def update_resume_profile(body: ResumeProfileIn, user: dict = Depends(current_user),
+                          conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    profile = resume_service.save_profile(conn, user, body.model_dump())
+    recommendations.refresh_model(conn, user["id"])
+    return profile
+
+
+@app.post("/api/jobs/{job_id}/resume", tags=["resume"])
+def generate_job_resume(job_id: int, user: dict = Depends(current_user),
+                        conn: sqlite3.Connection = Depends(get_db)) -> FileResponse:
+    try:
+        path, filename, resume_id = resume_service.generate(conn, user, job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from None
+    return FileResponse(path, media_type="application/pdf", filename=filename,
+                        headers={"X-Resume-Id": str(resume_id)})
+
+
+@app.get("/api/resumes", tags=["resume"])
+def saved_resumes(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> list[dict]:
+    """List only the signed-in user's generated resume PDFs."""
+    return resume_service.list_saved(conn, user)
+
+
+@app.get("/api/resumes/{resume_id}/download", tags=["resume"])
+def download_saved_resume(resume_id: int, user: dict = Depends(current_user),
+                          conn: sqlite3.Connection = Depends(get_db)) -> FileResponse:
+    saved = resume_service.saved_file(conn, user, resume_id)
+    if not saved:
+        raise HTTPException(404, "Saved resume not found.")
+    path, filename = saved
+    return FileResponse(path, media_type="application/pdf", filename=filename)
+
+
+# ------------------------------------------------------------ voice assistant
+@app.post("/api/assistant", tags=["assistant"])
+def ask_assistant(body: AssistantIn, user: dict = Depends(current_user),
+                  conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    return assistant.handle(conn, user, body.text, body.filters, body.result_ids, body.current_job_id, body.voice)
+
+
+@app.get("/api/voice/config", tags=["voice"])
+def voice_config(_: dict = Depends(current_user)) -> dict:
+    """Which speech-to-text engine the browser should use."""
+    available = stt.is_configured()
+    return {"wispr_available": available, "default_provider": "wispr" if available else "browser"}
+
+
+@app.post("/api/voice/transcribe", tags=["voice"])
+def transcribe(body: TranscribeIn, _: dict = Depends(current_user)) -> dict:
+    """Speech-to-text with Wispr Flow. The API key stays on the server."""
+    language = (body.language or "").split("-")[0].lower()[:2] or None
+    try:
+        return stt.transcribe(body.audio, language=language)
+    except stt.STTError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@app.post("/api/assistant/parse", tags=["assistant"])
+def parse_only(body: ParseIn, _: dict = Depends(current_user)) -> dict:
+    """Debug helper: shows which filters a sentence produces, without searching."""
+    norm = nlp.prepare(body.text)
+    result = nlp.parse(norm, prepared=True)
+    return {"normalized": norm, "filters": result.filters, "ignored": result.ignored,
+            "ordinal": nlp.find_ordinal(norm)}
+
+
+# ------------------------------------------------------------ built frontend (production mode)
+if FRONTEND_DIST.joinpath("index.html").exists():
+    if FRONTEND_DIST.joinpath("assets").exists():
+        app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        root = FRONTEND_DIST.resolve()
+        candidate = (root / full_path).resolve()
+        if full_path and candidate.is_file() and root in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(root / "index.html")

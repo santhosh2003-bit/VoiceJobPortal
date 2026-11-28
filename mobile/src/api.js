@@ -1,0 +1,64 @@
+import * as SecureStore from 'expo-secure-store'
+
+// Android emulator reaches the host machine through 10.0.2.2. Set
+// EXPO_PUBLIC_API_URL to your computer's LAN URL to use a physical device.
+export const API_BASE = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000/api').replace(/\/$/, '')
+const TOKEN_KEY = 'voicehire_token'
+let token = null
+
+export async function loadToken() {
+  token = await SecureStore.getItemAsync(TOKEN_KEY)
+  return token
+}
+export async function saveToken(value) {
+  token = value || null
+  if (token) await SecureStore.setItemAsync(TOKEN_KEY, token)
+  else await SecureStore.deleteItemAsync(TOKEN_KEY)
+}
+export function getToken() { return token }
+
+async function request(path, { method = 'GET', body, response = 'json' } = {}) {
+  let result
+  try {
+    result = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+  } catch {
+    throw new Error(`Cannot connect to ${API_BASE}. Set EXPO_PUBLIC_API_URL to an address reachable by this phone.`)
+  }
+  if (!result.ok) {
+    const data = await result.json().catch(() => null)
+    const detail = data?.detail
+    throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((item) => item.msg).join('. ') : `Request failed (${result.status})`)
+  }
+  if (response === 'blob') return { data: await result.blob(), headers: result.headers }
+  return result.json()
+}
+
+export const api = {
+  login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
+  register: (name, email, password) => request('/auth/register', { method: 'POST', body: { name, email, password } }),
+  me: () => request('/auth/me'),
+  jobs: (filters = {}) => {
+    const params = new URLSearchParams()
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') params.set(key, Array.isArray(value) ? value.join(',') : String(value))
+    })
+    return request(`/jobs${params.size ? `?${params}` : ''}`)
+  },
+  job: (id) => request(`/jobs/${id}`),
+  assistant: (payload) => request('/assistant', { method: 'POST', body: payload }),
+  apply: (id, resumeId = null) => request(`/jobs/${id}/apply`, { method: 'POST', ...(resumeId ? { body: { resume_id: resumeId } } : {}) }),
+  applications: () => request('/applications'),
+  feedback: (id, rating) => request(`/jobs/${id}/feedback`, { method: 'POST', body: { rating } }),
+  resumeProfile: () => request('/resume/profile'),
+  saveResumeProfile: (profile) => request('/resume/profile', { method: 'PUT', body: profile }),
+  savedResumes: () => request('/resumes'),
+  generateResume: (jobId) => request(`/jobs/${jobId}/resume`, { method: 'POST', response: 'blob' }),
+  downloadResume: (resumeId) => request(`/resumes/${resumeId}/download`, { response: 'blob' }),
+}
