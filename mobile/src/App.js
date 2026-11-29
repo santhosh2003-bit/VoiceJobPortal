@@ -192,28 +192,37 @@ function Field({ label, value, onChangeText, onFocus, placeholder, secureTextEnt
 }
 
 function ScreenHeader({ icon, title, description }) {
-  return <View style={{ marginBottom: 17 }}>
+  return <View style={{ marginBottom: 22, paddingTop: 3 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-      <View style={{ width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.violetSoft }}>
+      <View style={{ width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.violetSoft }}>
         <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '800' }}>{icon}</Text>
       </View>
       <View style={{ flex: 1 }}>
         <Text style={{ color: colors.violet, fontSize: 10, fontWeight: '800', letterSpacing: 1.15 }}>VOICEHIRE</Text>
         <Text style={styles.sectionTitle}>{title}</Text>
       </View>
-      <HandsFreeToggle />
     </View>
     <Text style={styles.subheading}>{description}</Text>
   </View>
 }
 
-function HandsFreeToggle() {
+function VoiceControlIcon({ active }) {
+  if (active) return <View style={{ width: 15, height: 15, borderRadius: 4, backgroundColor: '#fff' }} />
+  return <View style={{ width: 26, height: 31, alignItems: 'center', justifyContent: 'flex-start' }}>
+    <View style={{ width: 10, height: 17, borderRadius: 6, backgroundColor: '#fff' }} />
+    <View style={{ position: 'absolute', top: 8, width: 22, height: 13, borderWidth: 2, borderTopWidth: 0, borderColor: '#fff', borderBottomLeftRadius: 11, borderBottomRightRadius: 11 }} />
+    <View style={{ position: 'absolute', top: 20, width: 2, height: 6, borderRadius: 1, backgroundColor: '#fff' }} />
+    <View style={{ position: 'absolute', bottom: 2, width: 12, height: 2, borderRadius: 1, backgroundColor: '#fff' }} />
+  </View>
+}
+
+function VoiceDock({ mode = 'assistant', listening = false, onPress, onLongPress }) {
   const voiceAssistant = useContext(VoiceAssistantContext)
-  const [status, setStatus] = React.useState({
+  const [status, setStatus] = React.useState(() => ({
     enabled: voiceAssistant?.handsFreeEnabled || false,
     listening: voiceAssistant?.handsFreeListening || false,
     error: voiceAssistant?.handsFreeError || '',
-  })
+  }))
   useEffect(() => {
     if (!voiceAssistant) return undefined
     const updateStatus = (next) => setStatus(next)
@@ -225,23 +234,49 @@ function HandsFreeToggle() {
     })
     return () => voiceAssistant.listeners.delete(updateStatus)
   }, [voiceAssistant])
-  const label = status.error
-    ? `${status.error} ${status.enabled ? 'Tap to pause.' : 'Tap to retry.'}`
-    : status.enabled
-      ? status.listening ? 'Microphone active. VoiceHire is listening while the app is open. Tap to pause.' : 'Hands-free is on. VoiceHire will listen while the app is open. Tap to pause.'
-      : 'Start the voice assistant.'
-  return <Pressable
-    onPress={() => voiceAssistant?.toggleHandsFree?.()}
-    accessibilityRole="button"
-    accessibilityLabel={label}
-    style={{ width: 74, height: 52, borderRadius: 13, backgroundColor: status.error ? colors.redBg : status.enabled ? colors.indigoSoft : '#f1f5f9', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: status.error ? '#fecdd3' : '#e2e8f0' }}
-  >
-    <Text style={{ fontSize: 17 }}>{status.error ? '!' : '🎙'}</Text>
-    <View style={{ height: 7, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-      {[0.3, 0.55, 0.8, 1, 0.7].map((scale, index) => <View key={index} style={{ width: 2, height: status.listening ? 2 + (voiceAssistant?.handsFreeLevel || 0) * 5 * scale : 2, borderRadius: 1, backgroundColor: status.enabled ? colors.primary : '#94a3b8' }} />)}
+  const isSearch = mode === 'search'
+  const active = isSearch ? listening || status.listening : status.listening
+  const isError = !isSearch && Boolean(status.error)
+  const primaryLabel = isError ? 'Voice assistant needs attention' : isSearch && status.enabled ? 'Hands-free voice assistant' : active ? 'Listening now' : isSearch ? 'Voice job search' : 'Voice assistant'
+  const secondaryLabel = isError
+    ? status.error
+    : isSearch && status.enabled
+      ? 'Speak naturally, or tap the microphone to pause'
+    : active
+      ? 'Tap the microphone to stop listening'
+      : isSearch
+        ? 'Say a role, skill, company, or location'
+        : status.enabled
+          ? 'Hands-free is on - tap to pause'
+          : 'Tap the microphone to speak from this page'
+  return <View pointerEvents="box-none" style={{ position: 'absolute', left: 18, right: 18, bottom: 8, alignItems: 'center' }}>
+    <View style={{ width: '100%', minHeight: 82, paddingVertical: 10, paddingLeft: 16, paddingRight: 12, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 20, backgroundColor: '#fffffffa', borderWidth: 1, borderColor: '#e3e6ef', shadowColor: '#172033', shadowOpacity: 0.13, shadowRadius: 18, shadowOffset: { width: 0, height: 5 }, elevation: 10 }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ color: isError ? colors.red : active ? colors.primary : colors.ink, fontSize: 13, lineHeight: 18, fontWeight: '800' }} numberOfLines={1}>{primaryLabel}</Text>
+        <Text style={{ color: colors.muted, fontSize: 11, lineHeight: 16, marginTop: 2 }} numberOfLines={2}>{secondaryLabel}</Text>
+      </View>
+      {isSearch && <Pressable onPress={() => voiceAssistant?.toggleHandsFree?.()} accessibilityRole="button" accessibilityLabel={status.enabled ? 'Pause hands-free voice assistant' : 'Start hands-free voice assistant'} style={{ minWidth: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: status.enabled ? '#eaf8f2' : '#f4f5f8', borderWidth: 1, borderColor: status.enabled ? '#ccefe0' : colors.line }}>
+        <Text style={{ color: status.enabled ? colors.green : colors.muted, fontSize: 10, lineHeight: 14, fontWeight: '900', letterSpacing: 0.4 }}>AUTO</Text>
+        <Text style={{ color: status.enabled ? colors.green : colors.muted, fontSize: 8, lineHeight: 11, fontWeight: '700' }}>{status.enabled ? 'ON' : 'VOICE'}</Text>
+      </Pressable>}
+      <Pressable
+        onPress={() => {
+          if (isSearch && status.enabled) voiceAssistant?.toggleHandsFree?.()
+          else if (onPress) onPress()
+          else voiceAssistant?.toggleHandsFree?.()
+        }}
+        onLongPress={onLongPress}
+        delayLongPress={500}
+        accessibilityRole="button"
+        accessibilityLabel={isSearch && status.enabled ? 'Pause hands-free voice assistant' : isSearch ? active ? 'Stop voice job search' : 'Start voice job search' : status.enabled ? 'Pause hands-free voice assistant' : 'Start hands-free voice assistant'}
+        accessibilityHint={isSearch ? 'Press and hold to choose your assistant voice.' : undefined}
+        style={{ width: 58, height: 58, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: isError ? colors.red : active ? colors.primaryDark : colors.primary, shadowColor: colors.primary, shadowOpacity: 0.22, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
+      >
+        <VoiceControlIcon active={active} />
+        {!isSearch && <View style={{ position: 'absolute', right: 7, top: 7, width: 7, height: 7, borderRadius: 4, backgroundColor: status.enabled ? '#48d6a3' : '#ffffff80' }} />}
+      </Pressable>
     </View>
-    <Text style={{ color: status.error ? colors.red : colors.muted, fontSize: 8, fontWeight: '700' }}>{status.error ? status.enabled ? 'On' : 'Retry' : status.enabled ? status.listening ? 'Listening' : 'On' : 'Voice'}</Text>
-  </Pressable>
+  </View>
 }
 
 function LoginScreen() {
@@ -263,7 +298,7 @@ function LoginScreen() {
         <View style={[styles.card, { padding: 0, overflow: 'hidden', marginTop: 0 }]}>
           <View style={{ backgroundColor: colors.navy, paddingHorizontal: 22, paddingTop: 26, paddingBottom: 24 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 22, fontWeight: '800' }}>≋</Text></View>
+              <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 13, fontWeight: '900', letterSpacing: -0.4 }}>VH</Text></View>
               <Text style={styles.brandWordmark}>VoiceHire</Text>
             </View>
             <Text style={{ color: '#c4b5fd', fontSize: 11, fontWeight: '800', letterSpacing: 1.4, marginTop: 25 }}>VOICE-POWERED JOB SEARCH</Text>
@@ -328,20 +363,6 @@ function JobCard({ job, onPress }) {
       <Text style={{ color: colors.muted, fontSize: 11 }}>{job.posted_label || 'Recently posted'}</Text>
       <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>View details  ›</Text>
     </View>
-  </Pressable>
-}
-
-function VoiceButton({ listening, onPress, onLongPress }) {
-  return <Pressable
-    onPress={onPress}
-    onLongPress={onLongPress}
-    delayLongPress={500}
-    accessibilityRole="button"
-    accessibilityLabel={listening ? 'Stop voice search' : 'Start voice search'}
-    accessibilityHint="Press and hold to choose your assistant voice."
-    style={{ width: 74, height: 74, borderRadius: 37, alignItems: 'center', justifyContent: 'center', backgroundColor: listening ? colors.red : colors.primary, alignSelf: 'center', marginVertical: 12, borderWidth: 5, borderColor: '#ffffff30', elevation: 5 }}
-  >
-    <Text style={{ fontSize: 27 }}>{listening ? '■' : '🎙'}</Text>
   </Pressable>
 }
 
@@ -694,17 +715,16 @@ function HomeScreen() {
   return <SafeAreaView style={styles.screen}>
     <StatusBar barStyle="dark-content" backgroundColor={colors.canvas} />
     <FlatList style={{ backgroundColor: colors.canvas }} data={jobs} keyExtractor={(item) => String(item.id)} renderItem={({ item }) => <JobCard job={item} onPress={() => openJob(item)} />}
-      contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" ListHeaderComponent={
+      contentContainerStyle={[styles.scroll, { paddingBottom: 148 }]} keyboardShouldPersistTaps="handled" ListHeaderComponent={
         <View>
           <View style={styles.hero}>
             <View pointerEvents="none" style={{ position: 'absolute', right: -48, top: 28, width: 190, height: 190, borderRadius: 95, backgroundColor: '#7c3aed', opacity: 0.2 }} />
             <View pointerEvents="none" style={{ position: 'absolute', left: 180, bottom: -96, width: 180, height: 180, borderRadius: 90, backgroundColor: '#4f46e5', opacity: 0.2 }} />
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-                <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 21, fontWeight: '800' }}>≋</Text></View>
+                <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 13, fontWeight: '900', letterSpacing: -0.4 }}>VH</Text></View>
                 <Text style={styles.brandWordmark}>VoiceHire</Text>
               </View>
-              <HandsFreeToggle />
               <Pressable onPress={signOut} hitSlop={10} style={{ borderColor: '#ffffff28', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
                 <Text style={{ color: '#e2e8f0', fontSize: 12, fontWeight: '700' }}>Sign out</Text>
               </Pressable>
@@ -716,17 +736,8 @@ function HomeScreen() {
             <Text style={{ color: '#cbd5e1', fontSize: 14, lineHeight: 21, marginTop: 7 }}>
               Tell us what you’re looking for, or search by title, skill, or company.
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 13, marginTop: 16 }}>
-              <VoiceButton listening={listening} onPress={startVoice} onLongPress={openVoicePicker} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>{listening ? 'Listening…' : 'Search by voice'}</Text>
-                <Text style={{ color: '#cbd5e1', fontSize: 12, lineHeight: 18, marginTop: 3 }}>
-                  {listening ? 'Tap to stop. Press and hold to choose a voice.' : 'Tap to search, or hold to choose a voice.'}
-                </Text>
-              </View>
-            </View>
           </View>
-          <View style={[styles.card, { marginTop: -17, padding: 14, position: 'relative', zIndex: 2 }]}>
+          <View style={[styles.card, { marginTop: 14, padding: 16 }]}>
             <Text style={styles.label}>Search jobs</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput value={query} onChangeText={setQuery} onSubmitEditing={() => loadJobs({ ...filters, q: query })} placeholder="Title, skill or company" returnKeyType="search" style={[styles.input, { flex: 1 }]} />
@@ -759,6 +770,8 @@ function HomeScreen() {
           {busy && <ActivityIndicator color={colors.primary} style={{ margin: 16 }} />}
         </View>
       } ListEmptyComponent={!busy ? <View style={[styles.card, { alignItems: 'center', paddingVertical: 25 }]}><Text style={{ color: colors.ink, fontWeight: '700' }}>No jobs found</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Try another search to see more opportunities.</Text></View> : null} />
+
+    <VoiceDock mode="search" listening={listening} onPress={startVoice} onLongPress={openVoicePicker} />
 
     <Modal visible={voicePickerVisible} transparent animationType="slide" onRequestClose={closeVoicePicker}>
       <View style={{ flex: 1, backgroundColor: '#0b102477', justifyContent: 'flex-end' }}>
@@ -958,7 +971,7 @@ function ApplicationsScreen() {
   useEffect(() => {
     if (!focused) pendingApplicationActionRef.current = null
   }, [focused])
-  return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.job.id)} refreshing={refreshing} onRefresh={() => { setRefreshing(true); load() }} contentContainerStyle={styles.scroll}
+  return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.job.id)} refreshing={refreshing} onRefresh={() => { setRefreshing(true); load() }} contentContainerStyle={[styles.scroll, { paddingBottom: 124 }]}
     ListHeaderComponent={<><ScreenHeader icon="✓" title="My applications" description="Keep track of the roles you’ve applied to from VoiceHire." /><ErrorText>{error}</ErrorText>{items === null && <ActivityIndicator color={colors.primary} style={{ margin: 25 }} />}</>}
     ListEmptyComponent={items && <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}><Text style={{ color: colors.primary, fontSize: 25, fontWeight: '800' }}>✓</Text><Text style={{ fontWeight: '800', color: colors.ink, marginTop: 8 }}>No applications yet</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Search for a job and apply by voice or button.</Text></View>}
     renderItem={({ item }) => <View style={[styles.card, { padding: 15 }]}>
@@ -974,7 +987,7 @@ function ApplicationsScreen() {
         <Text style={{ color: colors.muted, fontSize: 11 }}>{String(item.applied_at).slice(0, 16)}</Text>
       </View>
       {item.resume && <Text style={{ color: colors.violet, marginTop: 12, fontSize: 12 }}>Resume associated: {item.resume.filename}</Text>}
-    </View>} /></SafeAreaView>
+    </View>} /><VoiceDock onPress={() => voiceAssistant?.toggleHandsFree?.()} /></SafeAreaView>
 }
 
 function ResumeProfileScreen() {
@@ -1048,7 +1061,7 @@ function ResumeProfileScreen() {
     }
   })
   async function dictate(field) {
-    if (voiceAssistant?.handsFreeEnabled) { setError('Pause the voice assistant with the header microphone before dictating into a resume field.'); return }
+    if (voiceAssistant?.handsFreeEnabled) { setError('Pause the voice assistant with the microphone dock before dictating into a resume field.'); return }
     try {
       const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync()
       if (!permission.granted) return setError('Allow microphone permission to dictate.')
@@ -1252,7 +1265,7 @@ function ResumeProfileScreen() {
     const handler = (text, isCurrent) => voiceHandlerRef.current(text, isCurrent)
     return registerPageCommandHandler(voiceAssistant, handler)
   }, [focused, voiceAssistant])
-  return <SafeAreaView style={styles.screen}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={styles.scroll}>
+  return <SafeAreaView style={styles.screen}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 124 }]}>
     <ScreenHeader icon="▤" title="Resume profile" description="Add your details once. VoiceHire uses them to tailor resumes for each application." />
     <ErrorText>{error}</ErrorText>
     {notice ? <View style={{ marginTop: 12, marginBottom: 4, padding: 12, borderRadius: 12, backgroundColor: hasUnsavedChanges ? '#fff7ed' : colors.greenBg, borderWidth: 1, borderColor: hasUnsavedChanges ? '#fed7aa' : '#a7f3d0' }}><Text style={{ color: hasUnsavedChanges ? '#9a3412' : colors.green, fontWeight: '700', fontSize: 13 }}>{notice}</Text></View> : null}
@@ -1273,7 +1286,7 @@ function ResumeProfileScreen() {
       <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 18 }}>Skills and accomplishments are never invented from a job description. Your profile is private to your account.</Text>
       <Button title={busy ? 'Saving…' : 'Save resume profile'} disabled={busy || !profile} onPress={save} style={{ marginTop: 18 }} />
     </View>}
-  </ScrollView></KeyboardAvoidingView></SafeAreaView>
+  </ScrollView></KeyboardAvoidingView><VoiceDock onPress={() => voiceAssistant?.toggleHandsFree?.()} /></SafeAreaView>
 }
 
 function SavedResumesScreen() {
@@ -1346,7 +1359,7 @@ function SavedResumesScreen() {
     const handler = (text, isCurrent) => voiceHandlerRef.current(text, isCurrent)
     return registerPageCommandHandler(voiceAssistant, handler)
   }, [focused, voiceAssistant])
-  return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.id)} contentContainerStyle={styles.scroll} onRefresh={load} refreshing={items === null}
+  return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.id)} contentContainerStyle={[styles.scroll, { paddingBottom: 124 }]} onRefresh={load} refreshing={items === null}
     ListHeaderComponent={<><ScreenHeader icon="▧" title="My resumes" description="Your job-tailored PDFs are saved here and ready to download." /><ErrorText>{error}</ErrorText>{items === null && !error ? <ActivityIndicator color={colors.primary} style={{ margin: 24 }} /> : null}</>}
     ListEmptyComponent={items && <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}><Text style={{ color: colors.primary, fontSize: 23, fontWeight: '800' }}>PDF</Text><Text style={{ fontWeight: '800', color: colors.ink, marginTop: 8 }}>No saved resumes yet</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Generate a tailored resume when applying for a job.</Text></View>}
     renderItem={({ item }) => <View style={[styles.card, { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }]}>
@@ -1355,7 +1368,7 @@ function SavedResumesScreen() {
       <Pressable disabled={busy !== null} onPress={() => download(item)} style={[styles.secondaryButton, { minHeight: 38, paddingHorizontal: 10, opacity: busy !== null && busy !== item.id ? 0.55 : 1 }]}>
         <Text style={styles.secondaryText}>{busy === item.id ? '…' : 'Download'}</Text>
       </Pressable>
-    </View>} /></SafeAreaView>
+    </View>} /><VoiceDock onPress={() => voiceAssistant?.toggleHandsFree?.()} /></SafeAreaView>
 }
 
 function MainTabs() {
@@ -1363,9 +1376,9 @@ function MainTabs() {
     headerShown: false,
     tabBarActiveTintColor: colors.primary,
     tabBarInactiveTintColor: '#64748b',
-    tabBarLabelStyle: { fontSize: 10, fontWeight: '700', marginTop: 1 },
-    tabBarStyle: { height: 70, paddingTop: 7, paddingBottom: 7, backgroundColor: '#fff', borderTopColor: '#e8edf5', elevation: 12 },
-    tabBarIcon: ({ focused }) => <View style={{ width: 32, height: 26, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: focused ? colors.indigoSoft : 'transparent' }}>
+    tabBarLabelStyle: { fontSize: 10, fontWeight: '700', marginTop: 2 },
+    tabBarStyle: { height: 74, paddingTop: 8, paddingBottom: 8, backgroundColor: '#fff', borderTopColor: '#e9ebf3', borderTopWidth: 1, elevation: 14, shadowColor: '#18213b', shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: -4 } },
+    tabBarIcon: ({ focused }) => <View style={{ width: 36, height: 28, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: focused ? colors.indigoSoft : 'transparent' }}>
       <Text style={{ color: focused ? colors.primary : '#94a3b8', fontSize: 17, fontWeight: '700' }}>{({ Search: '⌕', Applications: '▤', Resume: '✎', Saved: '▧' })[route.name]}</Text>
     </View>,
   })}>

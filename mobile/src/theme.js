@@ -1,28 +1,28 @@
 import { StyleSheet } from 'react-native'
 
 export const colors = {
-  ink: '#0f172a', muted: '#64748b', line: '#e2e8f0', surface: '#ffffff', canvas: '#f8fafc',
-  primary: '#4f46e5', primaryDark: '#3730a3', violet: '#7c3aed', lavender: '#f5f3ff',
+  ink: '#172033', muted: '#667085', line: '#e5e9f0', surface: '#ffffff', canvas: '#f3f5f8',
+  primary: '#5546d7', primaryDark: '#3f348f', violet: '#6754d9', lavender: '#f1effd',
   green: '#047857', greenBg: '#ecfdf5', red: '#be123c', redBg: '#fff1f2', navy: '#0b1024',
   navySoft: '#111827', indigoSoft: '#eef2ff', violetSoft: '#f5f3ff',
 }
 export const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.canvas },
-  scroll: { padding: 18, paddingTop: 14, paddingBottom: 36 },
-  heading: { fontSize: 25, lineHeight: 31, fontWeight: '800', color: colors.ink, letterSpacing: -0.55 },
+  scroll: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 32 },
+  heading: { fontSize: 26, lineHeight: 32, fontWeight: '800', color: colors.ink, letterSpacing: -0.65 },
   subheading: { fontSize: 14, lineHeight: 21, color: colors.muted, marginTop: 5 },
   card: {
     backgroundColor: colors.surface,
     borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#e8edf5',
+    borderColor: '#e7eaf0',
     marginTop: 12,
     shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    elevation: 2,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.035,
+    shadowRadius: 8,
+    elevation: 1,
   },
   input: {
     backgroundColor: colors.surface,
@@ -67,8 +67,8 @@ export const styles = StyleSheet.create({
   label: { fontSize: 11, fontWeight: '700', color: '#475569', marginBottom: 6, letterSpacing: 0.7, textTransform: 'uppercase' },
   error: { color: colors.red, backgroundColor: colors.redBg, borderColor: '#fecdd3', borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 12, lineHeight: 20 },
   chip: { alignSelf: 'flex-start', backgroundColor: colors.lavender, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, color: colors.primaryDark, overflow: 'hidden', fontSize: 12, fontWeight: '700' },
-  hero: { backgroundColor: colors.navy, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, marginHorizontal: -18, marginTop: -14, paddingHorizontal: 18, paddingTop: 22, paddingBottom: 30, overflow: 'hidden' },
-  brandMark: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  hero: { backgroundColor: colors.navy, borderBottomLeftRadius: 24, borderBottomRightRadius: 24, marginHorizontal: -20, marginTop: -18, paddingHorizontal: 22, paddingTop: 24, paddingBottom: 28, overflow: 'hidden' },
+  brandMark: { width: 42, height: 42, borderRadius: 14, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
   brandWordmark: { color: '#fff', fontSize: 17, fontWeight: '800', letterSpacing: -0.4 },
   sectionTitle: { fontSize: 18, fontWeight: '800', color: colors.ink, letterSpacing: -0.25 },
   companyBadge: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
