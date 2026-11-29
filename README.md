@@ -58,6 +58,7 @@ For the web app and API:
 Optional integrations and features:
 
 - **Tailored resume PDFs:** a working `pdflatex` compiler and a Cohere API key. On Windows, install MiKTeX; on Linux, install TeX Live. The backend looks for `pdflatex` automatically. Set `PDFLATEX_PATH` only if it is installed in a non-standard location. Without either dependency, the rest of the app works, but tailored PDF generation does not.
+- **Cloudinary resume storage:** optional. Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `backend/.env` for a direct backend run, or in the project-root `.env` when using Docker Compose. PDFs are uploaded as authenticated assets; the database stores the Cloudinary public ID and secure asset URL, and downloads still go through the signed-in API. Without these values, resume PDFs continue to use local disk storage.
 - **Wispr Flow transcription:** a `WISPR_API_KEY`. This is optional; the web app can use browser speech recognition instead.
 - **PostgreSQL:** optional for local runs. Use Neon or Docker Compose if you need PostgreSQL.
 - **Android app builds:** Android Studio, JDK 17, Android SDK Platform 37 and SDK build/platform tools, plus Android NDK 27.1.12297006 and CMake 4.1.2 in Android Studio's SDK Manager. This repository pins the Android CMake version to 4.1.2. CMake is for building the Android app; it is not needed by the web app, API, or LaTeX PDF compiler.

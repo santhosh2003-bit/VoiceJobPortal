@@ -6,13 +6,18 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from . import jobs as repo
-from .config import COHERE_API_KEY, COHERE_MODEL, PDFLATEX_PATH, RESUME_DIR
+from .config import (
+    CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, CLOUDINARY_CLOUD_NAME,
+    CLOUDINARY_ENABLED, COHERE_API_KEY, COHERE_MODEL, PDFLATEX_PATH, RESUME_DIR,
+)
 
 
 PROFILE_DEFAULTS = {
@@ -197,6 +202,73 @@ def _compiler() -> str:
     raise RuntimeError("MiKTeX/pdflatex was not found. Install MiKTeX or set PDFLATEX_PATH on the backend.")
 
 
+def _cloudinary_config():
+    if not CLOUDINARY_ENABLED:
+        return None
+    import cloudinary
+
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True,
+    )
+    return cloudinary
+
+
+def _upload_pdf(pdf_path: Path, user_id: int, job_id: int, stem: str) -> dict | None:
+    if not CLOUDINARY_ENABLED:
+        configured = any((CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET))
+        if configured:
+            raise RuntimeError("Cloudinary configuration is incomplete. Set cloud name, API key, and API secret.")
+        return None
+    try:
+        cloudinary = _cloudinary_config()
+        from cloudinary import uploader
+
+        uploaded = uploader.upload(
+            str(pdf_path),
+            resource_type="image",
+            type="authenticated",
+            public_id=f"voicehire/resumes/user-{user_id}/{stem}-job-{job_id}",
+            format="pdf",
+            overwrite=True,
+            invalidate=True,
+        )
+        return {
+            "public_id": uploaded["public_id"],
+            "resource_type": uploaded.get("resource_type", "image"),
+            "url": uploaded.get("secure_url") or uploaded["url"],
+        }
+    except Exception as exc:
+        # Avoid logging the provider response because it may contain account details.
+        raise RuntimeError("Cloudinary could not store the generated resume PDF. Check its PDF delivery settings and credentials.") from exc
+
+
+def _download_cloudinary_pdf(public_id: str, resource_type: str) -> bytes:
+    try:
+        _cloudinary_config()
+        from cloudinary import utils
+
+        signed_url = utils.private_download_url(
+            public_id,
+            "pdf",
+            resource_type=resource_type,
+            type="authenticated",
+            expires_at=int(time.time()) + 90,
+        )
+        parsed = urlparse(signed_url)
+        if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith("cloudinary.com"):
+            raise RuntimeError("Cloudinary returned an invalid download URL.")
+        response = httpx.get(signed_url, timeout=30, follow_redirects=True)
+        response.raise_for_status()
+        if not response.content.startswith(b"%PDF-"):
+            raise RuntimeError("Cloudinary did not return a valid PDF.")
+        return response.content
+    except Exception as exc:
+        raise RuntimeError("Could not retrieve the saved resume from Cloudinary.") from exc
+
+
 def _render(profile: dict, job: dict, summary: str) -> str:
     own_skills = _lines(profile["skills"])
     job_skills = job.get("skills", [])
@@ -264,10 +336,19 @@ def generate(conn: Any, user: dict, job_id: int) -> tuple[Path, str, int]:
         raise RuntimeError("MiKTeX could not compile this resume. Check the profile text and try again.") from None
     if not pdf_path.is_file():
         raise RuntimeError("MiKTeX finished without producing a PDF.")
+    cloudinary_asset = _upload_pdf(pdf_path, int(user["id"]), job_id, stem)
     conn.execute(
-        "INSERT INTO generated_resumes (user_id, job_id, filename) VALUES (?, ?, ?) "
-        "ON CONFLICT(user_id, job_id) DO UPDATE SET filename = excluded.filename, generated_at = CURRENT_TIMESTAMP",
-        (user["id"], job_id, pdf_path.name),
+        "INSERT INTO generated_resumes "
+        "(user_id, job_id, filename, cloudinary_public_id, cloudinary_resource_type, cloudinary_url) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(user_id, job_id) DO UPDATE SET filename = excluded.filename, "
+        "cloudinary_public_id = excluded.cloudinary_public_id, "
+        "cloudinary_resource_type = excluded.cloudinary_resource_type, "
+        "cloudinary_url = excluded.cloudinary_url, generated_at = CURRENT_TIMESTAMP",
+        (user["id"], job_id, pdf_path.name,
+         cloudinary_asset["public_id"] if cloudinary_asset else None,
+         cloudinary_asset["resource_type"] if cloudinary_asset else None,
+         cloudinary_asset["url"] if cloudinary_asset else None),
     )
     conn.commit()
     saved = conn.execute(
@@ -287,9 +368,10 @@ def list_saved(conn: Any, user: dict) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def saved_file(conn: Any, user: dict, resume_id: int) -> tuple[Path, str] | None:
+def saved_file(conn: Any, user: dict, resume_id: int) -> tuple[Path | bytes, str] | None:
     row = conn.execute(
-        "SELECT filename FROM generated_resumes WHERE id = ? AND user_id = ?",
+        "SELECT filename, cloudinary_public_id, cloudinary_resource_type "
+        "FROM generated_resumes WHERE id = ? AND user_id = ?",
         (resume_id, user["id"]),
     ).fetchone()
     if not row:
@@ -297,6 +379,10 @@ def saved_file(conn: Any, user: dict, resume_id: int) -> tuple[Path, str] | None
     filename = str(row["filename"])
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.pdf", filename, flags=re.IGNORECASE):
         return None
+    if row["cloudinary_public_id"]:
+        return _download_cloudinary_pdf(
+            str(row["cloudinary_public_id"]), str(row["cloudinary_resource_type"] or "image")
+        ), filename
     path = RESUME_DIR / f"user-{user['id']}" / filename
     if not path.is_file():
         return None

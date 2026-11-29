@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -303,12 +303,21 @@ def saved_resumes(user: dict = Depends(current_user), conn: sqlite3.Connection =
 
 @app.get("/api/resumes/{resume_id}/download", tags=["resume"])
 def download_saved_resume(resume_id: int, user: dict = Depends(current_user),
-                          conn: sqlite3.Connection = Depends(get_db)) -> FileResponse:
-    saved = resume_service.saved_file(conn, user, resume_id)
+                          conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    try:
+        saved = resume_service.saved_file(conn, user, resume_id)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
     if not saved:
         raise HTTPException(404, "Saved resume not found.")
-    path, filename = saved
-    return FileResponse(path, media_type="application/pdf", filename=filename)
+    path_or_content, filename = saved
+    if isinstance(path_or_content, bytes):
+        return Response(
+            content=path_or_content,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return FileResponse(path_or_content, media_type="application/pdf", filename=filename)
 
 
 # ------------------------------------------------------------ voice assistant

@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS generated_resumes (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     filename     TEXT NOT NULL,
+    cloudinary_public_id TEXT,
+    cloudinary_resource_type TEXT,
+    cloudinary_url TEXT,
     generated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, job_id)
 );
@@ -189,6 +192,15 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE applications ADD COLUMN resume_id INTEGER")
         if DATABASE_URL:
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_id INTEGER")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_public_id TEXT")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_resource_type TEXT")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_url TEXT")
+        else:
+            columns = conn.execute("PRAGMA table_info(generated_resumes)").fetchall()
+            existing = {row["name"] for row in columns}
+            for name in ("cloudinary_public_id", "cloudinary_resource_type", "cloudinary_url"):
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE generated_resumes ADD COLUMN {name} TEXT")
         conn.commit()
     finally:
         conn.close()
