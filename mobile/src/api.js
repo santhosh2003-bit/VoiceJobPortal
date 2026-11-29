@@ -48,7 +48,15 @@ async function request(path, { method = 'GET', body, response = 'json', signal }
     const detail = data?.detail
     throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((item) => item.msg).join('. ') : `Request failed (${result.status})`)
   } 
-  if (response === 'blob') return { data: await result.blob(), headers: result.headers }
+  if (response === 'blob') {
+    const contentType = result.headers.get('Content-Type') || ''
+    if (!contentType.toLowerCase().includes('application/pdf')) {
+      throw new Error('The server did not return a PDF. Please retry resume generation.')
+    }
+    const data = await result.blob()
+    if (!data.size) throw new Error('The server returned an empty PDF. Please retry resume generation.')
+    return { data, headers: result.headers }
+  }
   return result.json()
 }
 

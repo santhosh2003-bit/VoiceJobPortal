@@ -11,6 +11,7 @@ import * as Sharing from 'expo-sharing'
 import { api, getToken, loadSpeechVoice, loadToken, saveSpeechVoice, saveToken } from './api'
 import { colors, styles } from './theme'
 import { createVoiceCommandDeduper, createVoiceTurnGate, VOICE_STATE } from './voiceState'
+import { getReadableResumeError, shareResumePdf } from './resumeSharing'
 import { classifyAssistantSpeechResult, getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isClearFiltersRequest, isJobSearchRequest, isProfileDiscardRequest, isProfileEditRequest, isProfileReadRequest, isProfileSaveRequest, isSavedResumesRequest, normalizeVoiceText, parseApplicationsVoiceCommand, parseProfileUpdateRequest, shouldInterruptAssistantSpeech } from './voiceCommands'
 import { activateVoiceAudioSession, deactivateVoiceAudioSession } from './voiceAudioSession'
 
@@ -414,19 +415,43 @@ function HomeScreen() {
     setActionBusy(true); setError('')
     try {
       let selectedResume = resumeId
+      let shareWarning = null
       if (action === 'saved' && !selectedResume) selectedResume = saved[0]?.id
       if (action === 'saved' && !selectedResume) { Alert.alert('No saved resume', 'Generate a PDF from the Resume tab first.'); return }
       if (action === 'generate') {
         const result = await api.generateResume(job.id)
-        const resumeIdFromHeader = Number(result.headers.get('X-Resume-Id')) || null
-        await shareBlob(result.data, `${job.title.replace(/[^a-z0-9]+/gi, '-')}-resume.pdf`)
+        const resumeIdFromHeader = Number(result.headers?.get?.('X-Resume-Id')) || null
+        if (!resumeIdFromHeader) {
+          throw new Error('The PDF was generated, but the server did not return its saved resume ID.')
+        }
+        const filename = `${String(job.title || 'tailored').replace(/[^a-z0-9]+/gi, '-')}-resume.pdf`
+        shareWarning = await shareResumePdf(result.data, filename, shareBlob)
         selectedResume = resumeIdFromHeader
       }
       const result = await api.apply(job.id, selectedResume)
       setOffer(null); offerRef.current = null; setResumeChoiceOpen(false)
       await loadJobs(filtersRef.current)
-      await speak(result.already_applied ? 'You have already applied for this job.' : action === 'saved' ? 'Your saved resume has been associated with your portal application.' : action === 'generate' ? 'Your tailored resume was generated and associated with your portal application.' : 'Your application was submitted without a resume.', isCurrent)
-    } catch (e) { setError(e.message); await speak(e.message, isCurrent) } finally { setActionBusy(false) }
+      if (shareWarning) {
+        Alert.alert(
+          'Resume generated',
+          `The resume was saved to My resumes and attached to your application, but this device could not open the PDF. You can download it from My resumes. (${shareWarning})`,
+        )
+      }
+      const message = result.already_applied
+        ? 'You have already applied for this job.'
+        : action === 'saved'
+          ? 'Your saved resume has been associated with your portal application.'
+          : action === 'generate'
+            ? shareWarning
+              ? 'Your tailored resume was generated and attached to your application. You can download it from My resumes.'
+              : 'Your tailored resume was generated and associated with your portal application.'
+            : 'Your application was submitted without a resume.'
+      await speak(message, isCurrent)
+    } catch (e) {
+      const message = getReadableResumeError(e, 'Could not complete the resume action. Please try again.')
+      setError(message)
+      await speak(message, isCurrent)
+    } finally { setActionBusy(false) }
   }
 
   async function sendAssistant(text) {
@@ -826,7 +851,8 @@ async function shareBlob(blob, filename) {
   if (file.exists) file.delete()
   await file.write(new Uint8Array(await blob.arrayBuffer()))
   if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri, { mimeType: 'application/pdf', dialogTitle: 'Save your resume PDF' })
-  else await file.preview()
+  else if (await file.canPreview()) await file.preview()
+  else throw new Error('No compatible PDF viewer or sharing app is available on this device.')
 }
 
 function ApplicationsScreen() {

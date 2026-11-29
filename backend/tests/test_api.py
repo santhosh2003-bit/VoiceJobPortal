@@ -104,6 +104,64 @@ def test_assistant_rejects_unbounded_or_invalid_conversation_history(client, aut
     assert client.post("/api/assistant", json={"text": "hello", "history": invalid_role}, headers=auth).status_code == 422
 
 
+def test_generate_resume_returns_cohere_summary_as_saved_pdf(client, auth, monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from app import resume
+
+    profile = {
+        "full_name": "Test Candidate",
+        "email": "candidate@example.com",
+        "phone": "555-0100",
+        "education": "Computer Science degree",
+        "skills": "Python, SQL",
+        "experience": "Built data reporting tools",
+        "projects": "Job matching demo",
+    }
+    saved_profile = client.put("/api/resume/profile", json=profile, headers=auth)
+    assert saved_profile.status_code == 200
+
+    def fake_cohere_post(*args, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "id": "test-response",
+                "finish_reason": "COMPLETE",
+                "message": {
+                    "content": [{"type": "text", "text": "Synthetic Cohere summary."}],
+                },
+            },
+        )
+
+    def fake_compile(command, **kwargs):
+        tex_path = Path(command[-1])
+        tex = tex_path.read_text(encoding="utf-8")
+        assert "Synthetic Cohere summary." in tex
+        output_arg = next(arg for arg in command if arg.startswith("-output-directory="))
+        output_dir = Path(output_arg.split("=", 1)[1])
+        (output_dir / f"{tex_path.stem}.pdf").write_bytes(
+            b"%PDF-1.4\nSynthetic Cohere summary.\n%%EOF"
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(resume, "COHERE_API_KEY", "test-key")
+    monkeypatch.setattr(resume.httpx, "post", fake_cohere_post)
+    monkeypatch.setattr(resume, "_compiler", lambda: "pdflatex")
+    monkeypatch.setattr(resume.subprocess, "run", fake_compile)
+
+    response = client.post("/api/jobs/58/resume", headers=auth)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    resume_id = int(response.headers["x-resume-id"])
+    assert resume_id > 0
+    assert b"Synthetic Cohere summary." in response.content
+    saved = client.get("/api/resumes", headers=auth)
+    assert any(item["id"] == resume_id and item["job_id"] == 58 for item in saved.json())
+
+
 def test_search_constraints_are_not_silently_relaxed(client, auth):
     strict = ask(client, auth, "jobs paying at least 499 lakhs")
     assert strict["total"] == 0
