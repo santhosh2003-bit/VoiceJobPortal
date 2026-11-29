@@ -79,18 +79,125 @@ def test_voice_conversation(client, auth):
     assert "already applied" in again["reply"]
 
 
-def test_relaxation_and_single_match(client, auth):
-    relaxed = ask(client, auth, "senior accountant jobs in hyderabad")
-    assert relaxed["total"] > 0 and relaxed["relaxed"] == ["level", "location"]
+def test_search_constraints_are_not_silently_relaxed(client, auth):
+    strict = ask(client, auth, "jobs paying at least 499 lakhs")
+    assert strict["total"] == 0
+    assert strict["filters"]["min_salary"] == 499
+    assert strict["relaxed"] == []
 
     single = ask(client, auth, "lead devops engineer jobs")
     assert single["total"] == 1 and single["job"]["title"] == "Lead DevOps Engineer"
 
 
+def test_voice_and_api_exclusion_filters(client, auth):
+    avoided_modes = ask(client, auth, "developer jobs not remote or contract")
+    assert avoided_modes["filters"]["exclude_work_mode"] == ["Remote"]
+    assert avoided_modes["filters"]["exclude_job_type"] == ["Contract"]
+    assert all(
+        job["work_mode"] != "Remote" and job["job_type"] != "Contract"
+        for job in avoided_modes["jobs"]
+    )
+
+    voiced = ask(client, auth, "jobs not salary between 10 and 15 LPA")
+    assert voiced["filters"]["exclude_salary_ranges"] == [{"min": 10, "max": 15}]
+    assert all(
+        job["salary_max"] < 10 or job["salary_min"] > 15
+        for job in voiced["jobs"]
+    )
+
+    salary_filtered = client.get(
+        "/api/jobs",
+        params={"exclude_salary_ranges": '[{"min":10,"max":15}]'},
+        headers=auth,
+    )
+    assert salary_filtered.status_code == 200
+    assert all(
+        job["salary_max"] < 10 or job["salary_min"] > 15
+        for job in salary_filtered.json()["jobs"]
+    )
+    invalid_ranges = client.get(
+        "/api/jobs", params={"exclude_salary_ranges": "not-json"}, headers=auth,
+    )
+    assert invalid_ranges.status_code == 422
+
+    filtered = client.get(
+        "/api/jobs",
+        params={
+            "exclude_work_mode": "Remote",
+            "exclude_job_type": "Contract,Internship",
+            "exclude_category": "Data & Analytics",
+            "exclude_location": "Hyderabad,Chennai",
+            "exclude_skills": "Python",
+        },
+        headers=auth,
+    ).json()
+    assert filtered["total"] > 0
+    violations = [
+        (job["title"], job["work_mode"], job["job_type"], job["category"], job["skills"])
+        for job in filtered["jobs"]
+        if job["work_mode"] == "Remote"
+        or job["job_type"] in {"Contract", "Internship"}
+        or job["category"] == "Data & Analytics"
+        or job["location"] in {"Hyderabad", "Chennai"}
+        or "Python" in job["skills"]
+    ]
+    assert not violations, violations[:5]
+
+
 def test_other_intents(client, auth):
     assert ask(client, auth, "astronaut jobs")["intent"] == "no_match"
+    app_request = ask(client, auth, "how do I update my profile")
+    assert app_request["intent"] == "fallback"
+    assert "jobs matching" not in app_request["reply"]
+    assert "profile" in app_request["reply"]
+    experience_request = ask(client, auth, "what experience do I have on my profile")
+    assert experience_request["intent"] == "fallback"
+    assert "jobs matching" not in experience_request["reply"]
     assert ask(client, auth, "clear all filters")["total"] == 65
     assert ask(client, auth, "hello")["intent"] == "greeting"
     assert ask(client, auth, "what can you do")["intent"] == "help"
     sec = ask(client, auth, "what are the requirements")
     assert sec["intent"] == "job_section" and sec["job"] is None
+
+
+def test_voice_negation_navigation_and_feedback(client, auth):
+    avoided = ask(client, auth, "not development jobs")
+    assert avoided["intent"] == "search"
+    assert avoided["filters"]["exclude_role"] == ["development"]
+    assert "role" not in avoided["filters"]
+    assert all(
+        "development" not in f"{job['title']} {job['category']}".lower()
+        and "developer" not in job["title"].lower()
+        for job in avoided["jobs"]
+    )
+    direct = client.get("/api/jobs", params={"exclude_role": "development"}, headers=auth).json()
+    assert direct["filters"]["exclude_role"] == ["development"]
+    assert all("developer" not in job["title"].lower() for job in direct["jobs"])
+
+    category = ask(client, auth, "go back and show jobs in data and analytics category")
+    assert category["intent"] == "search"
+    assert category["total"] > 0
+    assert all(job["category"] == "Data & Analytics" for job in category["jobs"])
+    assert ask(client, auth, "go back")["intent"] == "close"
+    assert ask(client, auth, "stop searching for developer jobs")["intent"] == "search"
+    plural_feedback = ask(client, auth, "I don't like these jobs")
+    assert plural_feedback["intent"] == "feedback"
+
+    jobs = client.get("/api/jobs", headers=auth).json()["jobs"]
+    selected = jobs[0]
+    related = next(job for job in jobs if job["id"] != selected["id"] and job["category"] == selected["category"])
+    unrelated = next(job for job in jobs if job["category"] != selected["category"])
+
+    feedback = ask(
+        client, auth, "I don't like this job",
+        current_job_id=selected["id"], result_ids=[job["id"] for job in jobs],
+    )
+    assert feedback["intent"] == "search"
+    assert selected["id"] not in [job["id"] for job in feedback["jobs"]]
+    assert "avoid this job" in feedback["reply"]
+    assert client.get(f"/api/jobs/{selected['id']}", headers=auth).json()["user_feedback"] == -1
+
+    ranked = client.get("/api/jobs", headers=auth).json()["jobs"]
+    order = {job["id"]: index for index, job in enumerate(ranked)}
+    assert order[related["id"]] > order[unrelated["id"]]
+    assert selected["id"] not in order

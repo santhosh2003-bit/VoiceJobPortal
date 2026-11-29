@@ -1,18 +1,67 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, SafeAreaView, ScrollView, StatusBar, Text, TextInput, View } from 'react-native'
-import { NavigationContainer, useIsFocused, useNavigation } from '@react-navigation/native'
+import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native'
+import { createNavigationContainerRef, NavigationContainer, useIsFocused, useNavigation } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition'
 import * as Speech from 'expo-speech'
 import { File, Paths } from 'expo-file-system'
 import * as Sharing from 'expo-sharing'
 import { api, getToken, loadToken, saveToken } from './api'
 import { colors, styles } from './theme'
+import { getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isJobSearchRequest, isLikelyAssistantEcho, isProfileDiscardRequest, isProfileReadRequest, isProfileSaveRequest, isSavedResumesRequest, normalizeVoiceText, parseApplicationsVoiceCommand, parseProfileUpdateRequest } from './voiceCommands'
 
 const AuthContext = createContext(null)
+const VoiceAssistantContext = createContext(null)
 const Stack = createNativeStackNavigator()
 const Tabs = createBottomTabNavigator()
+const navigationRef = createNavigationContainerRef()
+const VOICE_SEARCH_OPTIONS = { lang: 'en-IN', interimResults: true, continuous: false, addsPunctuation: true, iosTaskHint: 'search' }
+function exclusionLabels(filters = {}) {
+  const labels = [
+    ['exclude_role', 'roles'],
+    ['exclude_category', 'categories'],
+    ['exclude_location', 'locations'],
+    ['exclude_work_mode', 'work modes'],
+    ['exclude_job_type', 'job types'],
+    ['exclude_level', 'levels'],
+    ['exclude_skills', 'skills'],
+  ].flatMap(([key, label]) => filters[key]?.length ? [[key, `Avoiding ${label}: ${filters[key].join(', ')}`]] : [])
+  if (filters.exclude_salary_ranges?.length) {
+    const ranges = filters.exclude_salary_ranges.map((range) => `${range.min}-${range.max} LPA`).join(', ')
+    labels.push(['exclude_salary_ranges', `Avoiding salary ranges: ${ranges}`])
+  }
+  return labels
+}
+function parseInterruption(text) {
+  const normalized = normalizeVoiceText(text)
+  if (/^(?:please )?cancel(?: that| this| it)?$/.test(normalized)) return { remainder: '' }
+  const match = normalized.match(/^(?:please\s+)?(stop(?:\s+(?:speaking|talking|now))?|be quiet|quiet|silence|pause|enough|that s enough|thats enough|that is enough)(?:\b(.*))?$/i)
+  if (!match) return null
+  const remainder = (match[2] || '')
+    .replace(/^[\s,.:;!?-]+/, '')
+    .replace(/^(?:(?:and|then)\s+)+/i, '')
+    .trim()
+  return { remainder }
+}
+function registerPageCommandHandler(voiceAssistant, handler) {
+  voiceAssistant.pageCommandHandler = handler
+  const pending = voiceAssistant.pendingPageCommand
+  if (pending) {
+    voiceAssistant.pendingPageCommand = null
+    Promise.resolve(handler(pending)).then((handled) => {
+      if (handled === false) voiceAssistant.speakResponse?.('I opened that page, but didn’t recognize the action. Ask what you can do on this page for examples.')
+    }).catch((error) => {
+      voiceAssistant.speakResponse?.(`I could not complete that action. ${error.message || ''}`)
+    })
+  }
+  return () => {
+    if (voiceAssistant.pageCommandHandler === handler) voiceAssistant.pageCommandHandler = null
+  }
+}
+const APP_PAGES_HELP_RE = /^(?:what (?:pages|screens)(?: are)? (?:available|there|do i have|can i open)|list (?:the )?(?:app )?(?:pages|screens)|show (?:me )?(?:the )?(?:app )?(?:pages|screens)|what (?:(?:actions|things) )?can i do(?: in (?:this )?app)?|app help)$/
+const SIGN_OUT_RE = /^(?:please )?(?:(?:i (?:want|need|would like) to )?(?:sign out|signout|sign me out|log out|logout|log me out)(?: (?:of|from) (?:my )?account)?|(?:i (?:want|need|would like) to )?sign in(?: page)?|(?:open|go to|show|take me to) (?:the )?sign in(?: page)?)$/
 const PROFILE_FIELDS = [
   ['full_name', 'Full name'], ['email', 'Email'], ['phone', 'Phone'], ['location', 'Location'],
   ['linkedin', 'LinkedIn URL'], ['github', 'GitHub URL'], ['portfolio', 'Portfolio URL'],
@@ -41,13 +90,66 @@ function Button({ title, onPress, secondary = false, disabled = false, style }) 
   </Pressable>
 }
 function ErrorText({ children }) { return children ? <Text style={styles.error}>{children}</Text> : null }
-function Field({ label, value, onChangeText, placeholder, secureTextEntry, multiline, keyboardType, autoCapitalize }) {
+function Field({ label, value, onChangeText, onFocus, placeholder, secureTextEntry, multiline, keyboardType, autoCapitalize }) {
   return <View style={{ marginTop: 13 }}><Text style={styles.label}>{label}</Text><TextInput
-    value={value} onChangeText={onChangeText} placeholder={placeholder || label} placeholderTextColor="#94a3b8"
+    value={value} onChangeText={onChangeText} onFocus={onFocus} placeholder={placeholder || label} placeholderTextColor="#94a3b8"
     secureTextEntry={secureTextEntry} multiline={multiline} keyboardType={keyboardType || 'default'}
     autoCapitalize={autoCapitalize || 'sentences'} textAlignVertical={multiline ? 'top' : 'center'}
     style={[styles.input, multiline && { minHeight: 92, paddingTop: 12 }]}
   /></View>
+}
+
+function ScreenHeader({ icon, title, description }) {
+  return <View style={{ marginBottom: 17 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <View style={{ width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.violetSoft }}>
+        <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '800' }}>{icon}</Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: colors.violet, fontSize: 10, fontWeight: '800', letterSpacing: 1.15 }}>VOICEHIRE</Text>
+        <Text style={styles.sectionTitle}>{title}</Text>
+      </View>
+      <HandsFreeToggle />
+    </View>
+    <Text style={styles.subheading}>{description}</Text>
+  </View>
+}
+
+function HandsFreeToggle() {
+  const voiceAssistant = useContext(VoiceAssistantContext)
+  const [status, setStatus] = React.useState({
+    enabled: voiceAssistant?.handsFreeEnabled || false,
+    listening: voiceAssistant?.handsFreeListening || false,
+    error: voiceAssistant?.handsFreeError || '',
+  })
+  useEffect(() => {
+    if (!voiceAssistant) return undefined
+    const updateStatus = (next) => setStatus(next)
+    voiceAssistant.listeners.add(updateStatus)
+    updateStatus({
+      enabled: voiceAssistant.handsFreeEnabled,
+      listening: voiceAssistant.handsFreeListening,
+      error: voiceAssistant.handsFreeError,
+    })
+    return () => voiceAssistant.listeners.delete(updateStatus)
+  }, [voiceAssistant])
+  const label = status.error
+    ? `${status.error} ${status.enabled ? 'Tap to pause.' : 'Tap to retry.'}`
+    : status.enabled
+      ? status.listening ? 'Voice assistant is listening. Tap to pause.' : 'Pause the voice assistant.'
+      : 'Start the voice assistant.'
+  return <Pressable
+    onPress={() => voiceAssistant?.toggleHandsFree?.()}
+    accessibilityRole="button"
+    accessibilityLabel={label}
+    style={{ width: 60, height: 52, borderRadius: 13, backgroundColor: status.error ? colors.redBg : status.enabled ? colors.indigoSoft : '#f1f5f9', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: status.error ? '#fecdd3' : '#e2e8f0' }}
+  >
+    <Text style={{ fontSize: 17 }}>{status.error ? '!' : '🎙'}</Text>
+    <View style={{ height: 7, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+      {[0.3, 0.55, 0.8, 1, 0.7].map((scale, index) => <View key={index} style={{ width: 2, height: status.listening ? 2 + (voiceAssistant?.handsFreeLevel || 0) * 5 * scale : 2, borderRadius: 1, backgroundColor: status.enabled ? colors.primary : '#94a3b8' }} />)}
+    </View>
+    <Text style={{ color: status.error ? colors.red : colors.muted, fontSize: 8, fontWeight: '700' }}>{status.error ? status.enabled ? 'On' : 'Retry' : status.enabled ? status.listening ? 'Live' : 'On' : 'Voice'}</Text>
+  </Pressable>
 }
 
 function LoginScreen() {
@@ -63,49 +165,94 @@ function LoginScreen() {
     try { await auth.signIn(mode === 'login' ? await api.login(email, password) : await api.register(name, email, password)) }
     catch (e) { setError(e.message) } finally { setBusy(false) }
   }
-  return <SafeAreaView style={[styles.screen, { justifyContent: 'center', padding: 22 }]}>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Text style={{ color: colors.primary, fontWeight: '800', letterSpacing: 2, fontSize: 12 }}>VOICE POWERED JOB SEARCH</Text>
-      <Text style={[styles.heading, { fontSize: 34, marginTop: 10 }]}>{mode === 'login' ? 'Welcome back' : 'Create account'}</Text>
-      <Text style={styles.subheading}>Search, compare, and apply to jobs by voice.</Text>
-      <View style={[styles.card, { padding: 18, marginTop: 24 }]}>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Button title="Sign in" secondary={mode !== 'login'} onPress={() => { setMode('login'); setError('') }} style={{ flex: 1 }} />
-          <Button title="Sign up" secondary={mode !== 'register'} onPress={() => { setMode('register'); setError('') }} style={{ flex: 1 }} />
+  return <SafeAreaView style={styles.screen}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 18 }}>
+        <View style={[styles.card, { padding: 0, overflow: 'hidden', marginTop: 0 }]}>
+          <View style={{ backgroundColor: colors.navy, paddingHorizontal: 22, paddingTop: 26, paddingBottom: 24 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 22, fontWeight: '800' }}>≋</Text></View>
+              <Text style={styles.brandWordmark}>VoiceHire</Text>
+            </View>
+            <Text style={{ color: '#c4b5fd', fontSize: 11, fontWeight: '800', letterSpacing: 1.4, marginTop: 25 }}>VOICE-POWERED JOB SEARCH</Text>
+            <Text style={{ color: '#fff', fontSize: 27, lineHeight: 34, fontWeight: '800', letterSpacing: -0.5, marginTop: 8 }}>
+              {mode === 'login' ? 'Your next role starts here.' : 'Make your next move.'}
+            </Text>
+            <Text style={{ color: '#cbd5e1', fontSize: 14, lineHeight: 21, marginTop: 8 }}>
+              Search, compare, and apply to jobs using your voice.
+            </Text>
+          </View>
+          <View style={{ padding: 20 }}>
+            <Text style={styles.sectionTitle}>{mode === 'login' ? 'Welcome back' : 'Create your account'}</Text>
+            <Text style={[styles.subheading, { marginTop: 3 }]}>
+              {mode === 'login' ? 'Sign in to continue your job search.' : 'Get started with VoiceHire in a minute.'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6, backgroundColor: '#f1f5f9', padding: 4, borderRadius: 14, marginTop: 18 }}>
+              {['login', 'register'].map((option) => <Pressable key={option} onPress={() => { setMode(option); setError('') }} style={{ flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: mode === option ? '#fff' : 'transparent', borderWidth: mode === option ? 0 : 1, borderColor: '#dbe3ee' }}>
+                <Text style={{ color: mode === option ? colors.primaryDark : colors.ink, fontWeight: '700' }}>{option === 'login' ? 'Sign in' : 'Sign up'}</Text>
+              </Pressable>)}
+            </View>
+            {mode === 'register' && <Field label="Name" value={name} onChangeText={setName} />}
+            <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+            <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry />
+            <ErrorText>{error}</ErrorText>
+            <Button title={busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'} disabled={busy} onPress={submit} style={{ marginTop: 18 }} />
+            {mode === 'login' && <Pressable onPress={() => { setEmail('demo@voicehire.dev'); setPassword('Demo@123') }} style={{ paddingVertical: 13, marginTop: 12, borderWidth: 1, borderStyle: 'dashed', borderColor: '#c7d2fe', borderRadius: 12, backgroundColor: '#eef2ff' }}><Text style={{ textAlign: 'center', color: colors.primaryDark, fontWeight: '700', fontSize: 13 }}>✦  Use demo account</Text></Pressable>}
+          </View>
         </View>
-        {mode === 'register' && <Field label="Name" value={name} onChangeText={setName} />}
-        <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
-        <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry />
-        <ErrorText>{error}</ErrorText>
-        <Button title={busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'} disabled={busy} onPress={submit} style={{ marginTop: 18 }} />
-        {mode === 'login' && <Pressable onPress={() => { setEmail('demo@voicehire.dev'); setPassword('Demo@123') }} style={{ paddingVertical: 14 }}><Text style={{ textAlign: 'center', color: colors.primary, fontWeight: '700' }}>Use demo account</Text></Pressable>}
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   </SafeAreaView>
 }
 
 function JobCard({ job, onPress }) {
-  return <Pressable onPress={onPress} style={styles.card}>
-    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
-      <View style={{ flex: 1 }}><Text style={{ fontSize: 17, fontWeight: '800', color: colors.ink }}>{job.title}</Text><Text style={{ color: colors.muted, marginTop: 4 }}>{job.company}</Text></View>
+  return <Pressable onPress={onPress} style={[styles.card, { padding: 16, marginTop: 14 }]}>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+      <View style={[styles.companyBadge, { backgroundColor: job.brand_color || colors.primary }]}>
+        <Text style={styles.companyInitials}>{job.company_initials || job.company?.slice(0, 2).toUpperCase() || 'VH'}</Text>
+      </View>
+      <View style={{ flex: 1, paddingTop: 1 }}>
+        <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '800', color: colors.ink }}>{job.title}</Text>
+        <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13, marginTop: 3 }}>{job.company}</Text>
+      </View>
       {job.applied && <Text style={[styles.chip, { color: colors.green, backgroundColor: colors.greenBg }]}>Applied</Text>}
     </View>
-    <Text style={{ color: colors.muted, marginTop: 12 }}>{job.location} · {job.work_mode} · {job.experience_label}</Text>
-    <Text style={{ color: colors.green, fontWeight: '700', marginTop: 5 }}>{job.salary_label}</Text>
-    {job.snippet ? <Text numberOfLines={2} style={{ color: '#475569', marginTop: 9, lineHeight: 20 }}>{job.snippet}</Text> : null}
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>{(job.skills || []).slice(0, 4).map((skill) => <Text key={skill} style={styles.chip}>{skill}</Text>)}</View>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 14 }}>
+      <Text style={[styles.chip, { color: '#475569', backgroundColor: '#f1f5f9' }]}>{job.location}</Text>
+      <Text style={[styles.chip, { color: colors.primaryDark, backgroundColor: colors.indigoSoft }]}>{job.work_mode}</Text>
+      <Text style={[styles.chip, { color: '#475569', backgroundColor: '#f1f5f9' }]}>{job.job_type || job.experience_label}</Text>
+    </View>
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 13 }}>
+      <Text style={{ color: colors.muted, fontSize: 12 }}>{job.experience_label}</Text>
+      <Text style={{ color: colors.green, fontWeight: '800', fontSize: 14 }}>{job.salary_label}</Text>
+    </View>
+    {job.snippet ? <Text numberOfLines={2} style={{ color: '#475569', fontSize: 13, lineHeight: 19, marginTop: 11 }}>{job.snippet}</Text> : null}
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+      {(job.skills || []).slice(0, 4).map((skill) => <Text key={skill} style={[styles.chip, { fontSize: 11, paddingHorizontal: 9, paddingVertical: 5 }]}>{skill}</Text>)}
+      {(job.skills || []).length > 4 && <Text style={[styles.chip, { color: colors.muted, backgroundColor: '#f1f5f9' }]}>+{job.skills.length - 4}</Text>}
+    </View>
     {job.recommendation_reason && job.recommendation_reason !== 'Ranked by your search filters' && <Text style={{ color: colors.violet, fontSize: 12, fontWeight: '600', marginTop: 10 }}>{job.recommendation_reason}</Text>}
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderColor: '#f1f5f9', paddingTop: 12, marginTop: 14 }}>
+      <Text style={{ color: colors.muted, fontSize: 11 }}>{job.posted_label || 'Recently posted'}</Text>
+      <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>View details  ›</Text>
+    </View>
   </Pressable>
 }
 
 function VoiceButton({ listening, onPress }) {
-  return <Pressable onPress={onPress} style={{ width: 62, height: 62, borderRadius: 31, alignItems: 'center', justifyContent: 'center', backgroundColor: listening ? '#e11d48' : colors.primary, alignSelf: 'center', marginVertical: 12, elevation: 4 }}>
-    <Text style={{ fontSize: 25 }}>{listening ? '■' : '🎙'}</Text>
+  return <Pressable
+    onPress={onPress}
+    accessibilityRole="button"
+    accessibilityLabel={listening ? 'Stop voice search' : 'Start voice search'}
+    style={{ width: 74, height: 74, borderRadius: 37, alignItems: 'center', justifyContent: 'center', backgroundColor: listening ? colors.red : colors.primary, alignSelf: 'center', marginVertical: 12, borderWidth: 5, borderColor: '#ffffff30', elevation: 5 }}
+  >
+    <Text style={{ fontSize: 27 }}>{listening ? '■' : '🎙'}</Text>
   </Pressable>
 }
 
 function HomeScreen() {
   const { user, signOut } = useAuth()
+  const voiceAssistant = useContext(VoiceAssistantContext)
   const navigation = useNavigation()
   const focused = useIsFocused()
   const [jobs, setJobs] = useState([])
@@ -115,6 +262,7 @@ function HomeScreen() {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [transcript, setTranscript] = useState('')
+  const [liveTranscript, setLiveTranscript] = useState('')
   const [listening, setListening] = useState(false)
   const [selected, setSelected] = useState(null)
   const [offer, setOffer] = useState(null)
@@ -135,7 +283,12 @@ function HomeScreen() {
 
   async function speak(text) {
     const say = String(text || '').trim()
-    if (say) Speech.speak(say, { language: 'en-IN', rate: 0.96 })
+    if (!say) return
+    if (voiceAssistant?.handsFreeEnabled && voiceAssistant.speakResponse) {
+      voiceAssistant.speakResponse(say)
+      return
+    }
+    Speech.speak(say, { language: 'en-IN', rate: 0.96 })
   }
   async function applyAction(action, resumeId = null) {
     const job = offerRef.current
@@ -181,24 +334,65 @@ function HomeScreen() {
       }
       const reply = res.reply || res.segments?.map((part) => part.text).filter(Boolean).join(' ')
       setTranscript(reply || 'Done.')
+      setLiveTranscript('')
       await speak(reply)
     } catch (e) { setError(e.message); await speak(e.message) } finally { setBusy(false) }
   }
-  useSpeechRecognitionEvent('start', () => { if (focused) setListening(true) })
-  useSpeechRecognitionEvent('end', () => { if (focused) setListening(false) })
-  useSpeechRecognitionEvent('error', (event) => { if (focused) { setListening(false); if (event.error !== 'aborted') setError(event.message || 'Voice recognition failed. Try again or use search.') } })
+  const sendAssistantRef = React.useRef(sendAssistant)
+  sendAssistantRef.current = sendAssistant
+  const homeVoiceHandlerRef = React.useRef(null)
+  homeVoiceHandlerRef.current = async (text) => {
+    const isBack = /^(?:please\s+)?(?:go\s+)?back(?:\s+please)?$/i.test(text.trim())
+    const isClose = /^(?:close|dismiss|cancel)(?:\s+(?:this|it|job|application))?$/i.test(text.trim())
+    if (isBack || isClose) {
+      if (resumeChoiceOpen) {
+        setResumeChoiceOpen(false)
+        setOffer(null)
+        offerRef.current = null
+        await speak('Okay, cancelled.')
+        return true
+      }
+      if (selectedRef.current) {
+        setSelected(null)
+        selectedRef.current = null
+        await speak('Closed the job details.')
+        return true
+      }
+      if (isBack) return false
+      await speak('There is nothing open to close.')
+      return true
+    }
+    return sendAssistantRef.current(text)
+  }
+  useEffect(() => {
+    if (!voiceAssistant) return undefined
+    const handler = (text) => homeVoiceHandlerRef.current(text)
+    const transcriptHandler = (text) => setLiveTranscript(text)
+    voiceAssistant.homeCommandHandler = handler
+    voiceAssistant.homeTranscriptHandler = transcriptHandler
+    const unregisterPageHandler = focused ? registerPageCommandHandler(voiceAssistant, handler) : null
+    return () => {
+      unregisterPageHandler?.()
+      if (voiceAssistant.homeCommandHandler === handler) voiceAssistant.homeCommandHandler = null
+      if (voiceAssistant.homeTranscriptHandler === transcriptHandler) voiceAssistant.homeTranscriptHandler = null
+    }
+  }, [voiceAssistant, focused])
+  useSpeechRecognitionEvent('start', () => { if (focused && !voiceAssistant?.handsFreeEnabled) setListening(true) })
+  useSpeechRecognitionEvent('end', () => { if (focused && !voiceAssistant?.handsFreeEnabled) setListening(false) })
+  useSpeechRecognitionEvent('error', (event) => { if (focused && !voiceAssistant?.handsFreeEnabled) { setListening(false); if (event.error !== 'aborted') setError(event.message || 'Voice recognition failed. Try again or use search.') } })
   useSpeechRecognitionEvent('result', (event) => {
-    if (!focused) return
-    const phrase = event.results?.[0]?.transcript
+    if (!focused || voiceAssistant?.handsFreeEnabled) return
+    const phrase = event.results?.[0]?.transcript?.trim()
     if (phrase) setTranscript(phrase)
     if (event.isFinal && phrase) sendAssistant(phrase)
   })
   async function startVoice() {
+    if (voiceAssistant?.handsFreeEnabled) { setError('Voice assistant is listening. Just say what you need.'); return }
     if (listening) { ExpoSpeechRecognitionModule.stop(); return }
     try {
       const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync()
       if (!permission.granted) { setError('Allow microphone and speech recognition permission to use voice search.'); return }
-      setError(''); ExpoSpeechRecognitionModule.start({ lang: 'en-IN', interimResults: true, continuous: false, addsPunctuation: true, iosTaskHint: 'search' })
+      setError(''); ExpoSpeechRecognitionModule.start({ ...VOICE_SEARCH_OPTIONS })
     } catch (e) { setError(e.message || 'Voice recognition is unavailable on this device.') }
   }
   function openApply(job) {
@@ -216,41 +410,115 @@ function HomeScreen() {
   }
 
   return <SafeAreaView style={styles.screen}>
-    <FlatList data={jobs} keyExtractor={(item) => String(item.id)} renderItem={({ item }) => <JobCard job={item} onPress={() => openJob(item)} />}
-      contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" ListHeaderComponent={<>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}><Text style={{ color: colors.primary, fontWeight: '800', letterSpacing: 1.3, fontSize: 11 }}>VOICEHIRE · JOB SEARCH</Text><Pressable onPress={signOut}><Text style={{ color: colors.muted, fontWeight: '700' }}>Sign out</Text></Pressable></View>
-        <Text style={[styles.heading, { marginTop: 7 }]}>Hi {user?.name?.split(' ')[0] || 'there'}, find your next role.</Text>
-        <Text style={styles.subheading}>Search by voice or type a role, skill, or company.</Text>
-        <VoiceButton listening={listening} onPress={startVoice} />
-        <Text style={{ textAlign: 'center', color: listening ? colors.red : colors.muted, fontSize: 12, marginBottom: 10 }}>{listening ? 'Listening… tap to finish' : 'Tap the microphone and speak your search'}</Text>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TextInput value={query} onChangeText={setQuery} onSubmitEditing={() => loadJobs({ ...filters, q: query })} placeholder="Try ‘remote React developer’" returnKeyType="search" style={[styles.input, { flex: 1 }]} />
-          <Button title="Search" onPress={() => loadJobs({ ...filters, q: query })} style={{ paddingHorizontal: 14 }} />
+    <StatusBar barStyle="dark-content" backgroundColor={colors.canvas} />
+    <FlatList style={{ backgroundColor: colors.canvas }} data={jobs} keyExtractor={(item) => String(item.id)} renderItem={({ item }) => <JobCard job={item} onPress={() => openJob(item)} />}
+      contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" ListHeaderComponent={
+        <View>
+          <View style={styles.hero}>
+            <View pointerEvents="none" style={{ position: 'absolute', right: -48, top: 28, width: 190, height: 190, borderRadius: 95, backgroundColor: '#7c3aed', opacity: 0.2 }} />
+            <View pointerEvents="none" style={{ position: 'absolute', left: 180, bottom: -96, width: 180, height: 180, borderRadius: 90, backgroundColor: '#4f46e5', opacity: 0.2 }} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                <View style={styles.brandMark}><Text style={{ color: '#fff', fontSize: 21, fontWeight: '800' }}>≋</Text></View>
+                <Text style={styles.brandWordmark}>VoiceHire</Text>
+              </View>
+              <HandsFreeToggle />
+              <Pressable onPress={signOut} hitSlop={10} style={{ borderColor: '#ffffff28', borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
+                <Text style={{ color: '#e2e8f0', fontSize: 12, fontWeight: '700' }}>Sign out</Text>
+              </Pressable>
+            </View>
+            <Text style={{ color: '#c4b5fd', fontSize: 11, fontWeight: '800', letterSpacing: 1.35, marginTop: 23 }}>VOICE-POWERED JOB SEARCH</Text>
+            <Text style={{ color: '#fff', fontSize: 27, lineHeight: 34, fontWeight: '800', letterSpacing: -0.5, marginTop: 7 }}>
+              Hi {user?.name?.split(' ')[0] || 'there'}, find your next role.
+            </Text>
+            <Text style={{ color: '#cbd5e1', fontSize: 14, lineHeight: 21, marginTop: 7 }}>
+              Tell us what you’re looking for, or search by title, skill, or company.
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 13, marginTop: 16 }}>
+              <VoiceButton listening={listening} onPress={startVoice} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>{listening ? 'Listening…' : 'Search by voice'}</Text>
+                <Text style={{ color: '#cbd5e1', fontSize: 12, lineHeight: 18, marginTop: 3 }}>
+                  {listening ? 'Tap the microphone when you’re done.' : 'Try “remote React developer jobs”.'}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <View style={[styles.card, { marginTop: -17, padding: 14, position: 'relative', zIndex: 2 }]}>
+            <Text style={styles.label}>Search jobs</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput value={query} onChangeText={setQuery} onSubmitEditing={() => loadJobs({ ...filters, q: query })} placeholder="Title, skill or company" returnKeyType="search" style={[styles.input, { flex: 1 }]} />
+              <Button title="Search" onPress={() => loadJobs({ ...filters, q: query })} style={{ paddingHorizontal: 14 }} />
+            </View>
+            {liveTranscript ? <Text style={{ color: colors.violet, fontSize: 13, lineHeight: 19, marginTop: 10 }}>Heard: {liveTranscript}</Text> : transcript ? <Text style={{ color: colors.violet, fontSize: 13, lineHeight: 19, marginTop: 10 }}>Assistant: {transcript}</Text> : null}
+            <ErrorText>{error}</ErrorText>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24 }}>
+            <View>
+              <Text style={styles.sectionTitle}>{total} matching jobs</Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>Find the right opportunity for you</Text>
+            </View>
+            <Pressable onPress={() => loadJobs({})} hitSlop={8} style={{ paddingVertical: 8, paddingLeft: 8 }}>
+              <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Clear filters</Text>
+            </Pressable>
+          </View>
+          {exclusionLabels(filters).map(([key, label]) => (
+            <View key={key} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 12, backgroundColor: colors.violetSoft }}>
+              <Text style={{ color: colors.violet, fontSize: 12, fontWeight: '700' }}>{label}</Text>
+              <Pressable onPress={() => {
+                const next = { ...filtersRef.current }
+                delete next[key]
+                loadJobs(next)
+              }} hitSlop={8}>
+                <Text style={{ color: colors.violet, fontSize: 12, fontWeight: '800' }}>Remove</Text>
+              </Pressable>
+            </View>
+          ))}
+          {busy && <ActivityIndicator color={colors.primary} style={{ margin: 16 }} />}
         </View>
-        {transcript ? <Text style={{ color: colors.violet, fontSize: 13, marginTop: 10 }}>Assistant: {transcript}</Text> : null}
-        <ErrorText>{error}</ErrorText>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 22 }}>
-          <Text style={{ fontSize: 17, fontWeight: '800', color: colors.ink }}>{total} matching jobs</Text>
-          <Pressable onPress={() => loadJobs({})}><Text style={{ color: colors.primary, fontWeight: '700' }}>Clear filters</Text></Pressable>
-        </View>
-        {busy && <ActivityIndicator color={colors.primary} style={{ margin: 16 }} />}
-      </>} ListEmptyComponent={!busy ? <Text style={[styles.subheading, { textAlign: 'center', marginTop: 25 }]}>No jobs found. Try another search.</Text> : null} />
+      } ListEmptyComponent={!busy ? <View style={[styles.card, { alignItems: 'center', paddingVertical: 25 }]}><Text style={{ color: colors.ink, fontWeight: '700' }}>No jobs found</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Try another search to see more opportunities.</Text></View> : null} />
 
     <Modal visible={Boolean(selected)} animationType="slide" onRequestClose={() => setSelected(null)}>
       <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.scroll}>
-        <Pressable onPress={() => setSelected(null)}><Text style={{ color: colors.primary, fontWeight: '700', paddingVertical: 10 }}>‹ Back to jobs</Text></Pressable>
+        <Pressable onPress={() => setSelected(null)} hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 10 }}>
+          <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '700' }}>‹</Text>
+          <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Back to jobs</Text>
+        </Pressable>
         {selected && <>
-          <Text style={styles.heading}>{selected.title}</Text><Text style={styles.subheading}>{selected.company} · {selected.location}</Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 14, flexWrap: 'wrap' }}><Text style={styles.chip}>{selected.work_mode}</Text><Text style={styles.chip}>{selected.experience_label}</Text><Text style={styles.chip}>{selected.salary_label}</Text></View>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 16 }}><Button title="Apply" onPress={() => openApply(selected)} style={{ flex: 1 }} /><Button title="Listen" secondary onPress={() => speak(`${selected.title} at ${selected.company}. ${selected.description || ''}`)} style={{ flex: 1 }} /></View>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}><Button title={selected.user_feedback === 1 ? '✓ Good fit' : '👍 Good fit'} secondary onPress={() => feedback(selected, 1)} style={{ flex: 1 }} /><Button title={selected.user_feedback === -1 ? '✓ Not for me' : 'Not for me'} secondary onPress={() => feedback(selected, -1)} style={{ flex: 1 }} /></View>
-          {[['About this role', selected.description], ['Responsibilities', selected.responsibilities?.join('\n• ')], ['Requirements', selected.requirements?.join('\n• ')], ['Skills', selected.skills?.join(' · ')], ['Benefits', selected.benefits?.join('\n• ')], ['Company', selected.company_info?.about]].map(([title, text]) => text ? <View key={title} style={styles.card}><Text style={{ fontWeight: '800', fontSize: 16, color: colors.ink }}>{title}</Text><Text style={{ color: '#475569', lineHeight: 22, marginTop: 8 }}>{text}</Text><Pressable onPress={() => speak(`${title}. ${text}`)}><Text style={{ color: colors.primary, fontWeight: '700', marginTop: 10 }}>Read aloud</Text></Pressable></View> : null)}
+          <View style={[styles.card, { padding: 18, marginTop: 8 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <View style={[styles.companyBadge, { backgroundColor: selected.brand_color || colors.primary }]}>
+                <Text style={styles.companyInitials}>{selected.company_initials || selected.company?.slice(0, 2).toUpperCase() || 'VH'}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>{selected.title}</Text>
+                <Text style={styles.subheading}>{selected.company}</Text>
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 7, marginTop: 15, flexWrap: 'wrap' }}>
+              <Text style={[styles.chip, { color: '#475569', backgroundColor: '#f1f5f9' }]}>{selected.location}</Text>
+              <Text style={[styles.chip, { color: colors.primaryDark, backgroundColor: colors.indigoSoft }]}>{selected.work_mode}</Text>
+              <Text style={styles.chip}>{selected.experience_label}</Text>
+            </View>
+            <Text style={{ color: colors.green, fontWeight: '800', fontSize: 16, marginTop: 13 }}>{selected.salary_label}</Text>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+            <Button title="Apply" onPress={() => openApply(selected)} style={{ flex: 1 }} />
+            <Button title="Listen" secondary onPress={() => speak(`${selected.title} at ${selected.company}. ${selected.description || ''}`)} style={{ flex: 1 }} />
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 9 }}>
+            <Button title={selected.user_feedback === 1 ? '✓ Good fit' : '👍 Good fit'} secondary onPress={() => feedback(selected, 1)} style={{ flex: 1 }} />
+            <Button title={selected.user_feedback === -1 ? '✓ Not for me' : 'Not for me'} secondary onPress={() => feedback(selected, -1)} style={{ flex: 1 }} />
+          </View>
+          {[['About this role', selected.description], ['Responsibilities', selected.responsibilities?.join('\n• ')], ['Requirements', selected.requirements?.join('\n• ')], ['Skills', selected.skills?.join(' · ')], ['Benefits', selected.benefits?.join('\n• ')], ['Company', selected.company_info?.about]].map(([title, text]) => text ? <View key={title} style={[styles.card, { padding: 17 }]}><Text style={styles.sectionTitle}>{title}</Text><Text style={{ color: '#475569', lineHeight: 22, marginTop: 9, fontSize: 14 }}>{text}</Text><Pressable onPress={() => speak(`${title}. ${text}`)} style={{ alignSelf: 'flex-start', marginTop: 11, backgroundColor: colors.indigoSoft, borderRadius: 9, paddingHorizontal: 11, paddingVertical: 7 }}><Text style={{ color: colors.primaryDark, fontWeight: '700', fontSize: 12 }}>Read aloud  ›</Text></Pressable></View> : null)}
         </>}
       </ScrollView></SafeAreaView>
     </Modal>
     <Modal visible={resumeChoiceOpen} transparent animationType="slide" onRequestClose={() => { setResumeChoiceOpen(false); setOffer(null); offerRef.current = null }}>
-      <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'flex-end' }}><View style={{ backgroundColor: '#fff', padding: 22, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' }}>
-        <Text style={{ fontSize: 21, fontWeight: '800', color: colors.ink }}>Choose a resume</Text><Text style={styles.subheading}>For {offer?.title} · choose a tailored PDF, one you saved, or apply without one.</Text>
+      <View style={{ flex: 1, backgroundColor: '#0b102477', justifyContent: 'flex-end' }}><View style={{ backgroundColor: '#fff', paddingHorizontal: 20, paddingTop: 12, paddingBottom: 20, borderTopLeftRadius: 26, borderTopRightRadius: 26, maxHeight: '85%' }}>
+        <View style={{ width: 40, height: 4, borderRadius: 2, backgroundColor: '#cbd5e1', alignSelf: 'center', marginBottom: 18 }} />
+        <Text style={{ color: colors.violet, fontSize: 11, fontWeight: '800', letterSpacing: 1, marginBottom: 6 }}>APPLICATION</Text>
+        <Text style={styles.sectionTitle}>Choose a resume</Text><Text style={styles.subheading}>For {offer?.title} · choose a tailored PDF, one you saved, or apply without one.</Text>
         <Button title={actionBusy ? 'Working…' : 'Generate tailored PDF and apply'} disabled={actionBusy} onPress={() => applyAction('generate')} style={{ marginTop: 16 }} />
         <Text style={{ marginTop: 17, color: colors.muted, fontWeight: '700' }}>SAVED RESUMES</Text>
         <ScrollView style={{ maxHeight: 200 }}>{saved.map((item) => <View key={item.id} style={[styles.card, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }]}><View style={{ flex: 1 }}><Text numberOfLines={1} style={{ fontWeight: '700', color: colors.ink }}>{item.title}</Text><Text style={{ color: colors.muted, fontSize: 12 }}>{item.company} · {item.filename}</Text></View><Pressable disabled={actionBusy} onPress={() => applyAction('saved', item.id)}><Text style={{ color: colors.primary, fontWeight: '800' }}>Use PDF</Text></Pressable></View>)}</ScrollView>
@@ -273,74 +541,451 @@ async function shareBlob(blob, filename) {
 }
 
 function ApplicationsScreen() {
+  const focused = useIsFocused()
+  const voiceAssistant = useContext(VoiceAssistantContext)
   const [items, setItems] = useState(null)
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
-  async function load() { try { setError(''); setItems(await api.applications()) } catch (e) { setError(e.message) } finally { setRefreshing(false) } }
+  const itemsRef = React.useRef(items); itemsRef.current = items
+  const voiceHandlerRef = React.useRef(null)
+  const pendingApplicationActionRef = React.useRef(null)
+  async function load() {
+    try {
+      setError('')
+      const result = await api.applications()
+      setItems(result); itemsRef.current = result
+      return result
+    } catch (e) { setError(e.message); return null } finally { setRefreshing(false) }
+  }
+  voiceHandlerRef.current = async (text) => {
+    let command = parseApplicationsVoiceCommand(text)
+    const pendingAction = pendingApplicationActionRef.current
+    const normalized = normalizeVoiceText(text)
+    if (pendingAction && /^(?:cancel|no|nope|not now)$/.test(normalized)) {
+      pendingApplicationActionRef.current = null
+      voiceAssistant?.speakResponse?.('Okay, I cancelled that application lookup.')
+      return true
+    }
+    if (pendingAction && /^(?:yes|yeah|yep|sure|okay|ok)$/.test(normalized)) {
+      voiceAssistant?.speakResponse?.('Which application do you mean? Say a company name or an application number.')
+      return true
+    }
+    if (pendingAction && command?.action === 'details' && command.index !== undefined) {
+      command = { ...command, action: pendingAction }
+    } else if (pendingAction && !command && !/^(?:yes|yeah|yep|no|nope|cancel|not now)$/.test(normalizeVoiceText(text))) {
+      command = { action: pendingAction, query: normalizeVoiceText(text) }
+    }
+    if (!command) return false
+    pendingApplicationActionRef.current = null
+    let applications = itemsRef.current
+    if (applications === null || command.action === 'refresh') {
+      applications = await load()
+      if (applications === null) {
+        voiceAssistant?.speakResponse?.('I could not load your applications. Please try again in a moment.')
+        return true
+      }
+    }
+    if (!applications.length) {
+      voiceAssistant?.speakResponse?.('You have not applied to any jobs yet.')
+      return true
+    }
+    if (command.action === 'refresh') {
+      voiceAssistant?.speakResponse?.(`Applications refreshed. You have ${applications.length} ${applications.length === 1 ? 'application' : 'applications'}.`)
+      return true
+    }
+    if (command.action === 'count') {
+      voiceAssistant?.speakResponse?.(`You have ${applications.length} applications. Say “read my applications” to hear their status, or ask about a numbered application.`)
+      return true
+    }
+    if (command.action === 'status' || command.action === 'details') {
+      let requestedIndex = command.index
+      if (command.query) {
+        const query = normalizeVoiceText(command.query)
+        requestedIndex = applications.findIndex((item) =>
+          normalizeVoiceText(`${item.job.title} ${item.job.company}`).includes(query))
+        if (requestedIndex < 0) {
+          voiceAssistant?.speakResponse?.(`I could not find an application matching ${command.query}.`)
+          return true
+        }
+      }
+      if (requestedIndex === undefined) {
+        pendingApplicationActionRef.current = command.action
+        voiceAssistant?.speakResponse?.('Which application do you mean? Say “what is the status of my first application” or “read my applications”.')
+        return true
+      }
+      const index = requestedIndex === -1 ? applications.length - 1 : requestedIndex
+      const application = applications[index]
+      if (!application) {
+        voiceAssistant?.speakResponse?.(`There is no application number ${index + 1}.`)
+        return true
+      }
+      const job = application.job
+      const resume = application.resume ? ` The resume used was ${application.resume.filename}.` : ''
+      voiceAssistant?.speakResponse?.(`Application ${index + 1}: ${job.title} at ${job.company}. Current status: ${application.status}.${resume}`)
+      return true
+    }
+    const lines = applications.slice(0, 5).map((item, index) =>
+      `Number ${index + 1}, ${item.job.title} at ${item.job.company}, status ${item.status}.`)
+    const extra = applications.length > lines.length ? ` There are ${applications.length - lines.length} more.` : ''
+    voiceAssistant?.speakResponse?.(`You have ${applications.length} applications. ${lines.join(' ')}${extra}`)
+    return true
+  }
   useEffect(() => { load() }, [])
+  useEffect(() => {
+    if (!focused || !voiceAssistant) return undefined
+    const handler = (text) => voiceHandlerRef.current(text)
+    return registerPageCommandHandler(voiceAssistant, handler)
+  }, [focused, voiceAssistant])
+  useEffect(() => {
+    if (!focused) pendingApplicationActionRef.current = null
+  }, [focused])
   return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.job.id)} refreshing={refreshing} onRefresh={() => { setRefreshing(true); load() }} contentContainerStyle={styles.scroll}
-    ListHeaderComponent={<><Text style={styles.heading}>My applications</Text><Text style={styles.subheading}>Jobs you applied to from VoiceHire.</Text><ErrorText>{error}</ErrorText>{items === null && <ActivityIndicator color={colors.primary} style={{ margin: 25 }} />}</>}
-    ListEmptyComponent={items && <View style={styles.card}><Text style={{ fontWeight: '700', color: colors.ink }}>No applications yet</Text><Text style={styles.subheading}>Search for a job and apply by voice or button.</Text></View>}
-    renderItem={({ item }) => <View style={styles.card}><Text style={{ fontSize: 17, fontWeight: '800', color: colors.ink }}>{item.job.title}</Text><Text style={styles.subheading}>{item.job.company} · {item.job.location}</Text><View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 }}><Text style={{ color: colors.green, fontWeight: '700' }}>{item.status}</Text><Text style={{ color: colors.muted, fontSize: 12 }}>{String(item.applied_at).slice(0, 16)}</Text></View>{item.resume && <Text style={{ color: colors.violet, marginTop: 10, fontSize: 12 }}>Resume: {item.resume.filename}</Text>}</View>} /></SafeAreaView>
+    ListHeaderComponent={<><ScreenHeader icon="✓" title="My applications" description="Keep track of the roles you’ve applied to from VoiceHire." /><ErrorText>{error}</ErrorText>{items === null && <ActivityIndicator color={colors.primary} style={{ margin: 25 }} />}</>}
+    ListEmptyComponent={items && <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}><Text style={{ color: colors.primary, fontSize: 25, fontWeight: '800' }}>✓</Text><Text style={{ fontWeight: '800', color: colors.ink, marginTop: 8 }}>No applications yet</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Search for a job and apply by voice or button.</Text></View>}
+    renderItem={({ item }) => <View style={[styles.card, { padding: 15 }]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={[styles.companyBadge, { backgroundColor: item.job.brand_color || colors.primary }]}><Text style={styles.companyInitials}>{item.job.company_initials || item.job.company?.slice(0, 2).toUpperCase() || 'VH'}</Text></View>
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 15, fontWeight: '800', color: colors.ink }}>{item.job.title}</Text>
+          <Text style={{ color: colors.muted, fontSize: 13, marginTop: 3 }}>{item.job.company} · {item.job.location}</Text>
+        </View>
+      </View>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
+        <Text style={[styles.chip, { color: colors.green, backgroundColor: colors.greenBg }]}>{item.status}</Text>
+        <Text style={{ color: colors.muted, fontSize: 11 }}>{String(item.applied_at).slice(0, 16)}</Text>
+      </View>
+      {item.resume && <Text style={{ color: colors.violet, marginTop: 12, fontSize: 12 }}>Resume associated: {item.resume.filename}</Text>}
+    </View>} /></SafeAreaView>
 }
 
 function ResumeProfileScreen() {
   const focused = useIsFocused()
+  const voiceAssistant = useContext(VoiceAssistantContext)
   const [profile, setProfile] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [dictating, setDictating] = useState(null)
   const dictatingRef = React.useRef(null)
-  useEffect(() => { api.resumeProfile().then(setProfile).catch((e) => setError(e.message)) }, [])
+  const activeFieldRef = React.useRef(null)
+  const profileRef = React.useRef(profile); profileRef.current = profile
+  const savedProfileRef = React.useRef(null)
+  const pendingProfileFieldRef = React.useRef(null)
+  const pendingProfileQuestionRef = React.useRef(null)
+  const pendingProfileValueRef = React.useRef('')
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const voiceHandlerRef = React.useRef(null)
+  useEffect(() => {
+    api.resumeProfile().then((result) => {
+      profileRef.current = result
+      savedProfileRef.current = result
+      setProfile(result)
+    }).catch((e) => setError(e.message))
+  }, [])
+  useEffect(() => {
+    if (!focused) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+    }
+  }, [focused])
   useSpeechRecognitionEvent('start', () => {})
   useSpeechRecognitionEvent('result', (event) => {
-    if (!focused) return
+    if (!focused || voiceAssistant?.handsFreeEnabled) return
     const text = event.results?.[0]?.transcript
     const field = dictatingRef.current
-    if (event.isFinal && text && field) { setProfile((old) => ({ ...old, [field]: `${old?.[field] ? `${old[field]} ` : ''}${text}` })); setDictating(null); dictatingRef.current = null }
+    if (event.isFinal && text && field) {
+      const current = profileRef.current || {}
+      const updated = { ...current, [field]: `${current[field] ? `${current[field]} ` : ''}${text}` }
+      profileRef.current = updated
+      setProfile(updated)
+      setHasUnsavedChanges(true)
+      setNotice('Profile draft updated. Save your changes when you are ready.')
+      setDictating(null)
+      dictatingRef.current = null
+    }
   })
-  useSpeechRecognitionEvent('end', () => { setDictating(null); dictatingRef.current = null })
+  useSpeechRecognitionEvent('end', () => { if (!voiceAssistant?.handsFreeEnabled) { setDictating(null); dictatingRef.current = null } })
   async function dictate(field) {
+    if (voiceAssistant?.handsFreeEnabled) { setError('Pause the voice assistant with the header microphone before dictating into a resume field.'); return }
     try { const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync(); if (!permission.granted) return setError('Allow microphone permission to dictate.'); setError(''); setDictating(field); dictatingRef.current = field; ExpoSpeechRecognitionModule.start({ lang: 'en-IN', interimResults: true, continuous: false, addsPunctuation: true }) }
     catch (e) { setError(e.message) }
   }
-  async function save() {
+  async function persistProfile(value) {
     setBusy(true); setError(''); setNotice('')
-    try { const result = await api.saveResumeProfile(profile); setProfile(result); setNotice('Your resume profile is saved for future applications.') }
-    catch (e) { setError(e.message) } finally { setBusy(false) }
+    try {
+      const result = await api.saveResumeProfile(value)
+      profileRef.current = result
+      savedProfileRef.current = result
+      setProfile(result)
+      setHasUnsavedChanges(false)
+      setNotice('Your resume profile is saved for future applications.')
+      return true
+    } catch (e) { setError(e.message); return false } finally { setBusy(false) }
   }
+  async function save() { await persistProfile(profileRef.current) }
+  function askForProfileValue(field) {
+    pendingProfileFieldRef.current = field
+    const label = PROFILE_FIELDS.find(([key]) => key === field)?.[1] || field
+    voiceAssistant?.speakResponse?.(`What should I set your ${label} to?`)
+    return true
+  }
+  function askForProfileField(value = '') {
+    pendingProfileQuestionRef.current = 'field'
+    pendingProfileValueRef.current = value
+    voiceAssistant?.speakResponse?.('Which profile field would you like to update? For example, say “skills”.')
+    return true
+  }
+  function stageProfileUpdate(field, value) {
+    if (!profileRef.current) {
+      setError('Your resume profile is still loading. Please try again.')
+      return true
+    }
+    const updated = { ...profileRef.current, [field]: value }
+    profileRef.current = updated
+    setProfile(updated)
+    setHasUnsavedChanges(true)
+    setNotice('Profile draft updated. It is not saved yet.')
+    pendingProfileFieldRef.current = null
+    pendingProfileQuestionRef.current = null
+    pendingProfileValueRef.current = ''
+    const label = PROFILE_FIELDS.find(([key]) => key === field)?.[1] || field
+    voiceAssistant?.speakResponse?.(`I updated ${label} in your profile draft. Would you like me to save it now? Say yes to save, no to keep editing, or “discard changes”.`)
+    return true
+  }
+  voiceHandlerRef.current = async (text) => {
+    const normalized = normalizeVoiceText(text)
+    if (hasUnsavedChanges && /^(?:yes|yeah|yep|sure|okay|ok|confirm|save it|save now)(?: please)?$/.test(normalized)) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      const saved = await persistProfile(profileRef.current)
+      voiceAssistant?.speakResponse?.(saved ? 'Your profile changes are saved.' : 'I could not save your profile changes. Please check the error on screen.')
+      return true
+    }
+    if (hasUnsavedChanges && /^(?:no|nope|not now|keep editing|continue editing|cancel)(?: please)?$/.test(normalized)) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      voiceAssistant?.speakResponse?.('Okay, I will keep the changes as a draft. Say “save my profile” when you are ready.')
+      return true
+    }
+    if (isProfileDiscardRequest(text)) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      if (!hasUnsavedChanges || !savedProfileRef.current) {
+        voiceAssistant?.speakResponse?.('There are no unsaved profile changes to discard.')
+        return true
+      }
+      const restored = { ...savedProfileRef.current }
+      profileRef.current = restored
+      setProfile(restored)
+      setHasUnsavedChanges(false)
+      setNotice('Unsaved profile changes were discarded.')
+      voiceAssistant?.speakResponse?.('I discarded the unsaved profile changes.')
+      return true
+    }
+    if (isProfileReadRequest(text)) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      let details = profileRef.current
+      if (!details) {
+        try {
+          details = await api.resumeProfile()
+          profileRef.current = details
+          savedProfileRef.current = details
+          setProfile(details)
+        } catch (e) {
+          setError(e.message)
+          voiceAssistant?.speakResponse?.('I could not load your resume profile. Please check the message on screen.')
+          return true
+        }
+      }
+      const summary = PROFILE_FIELDS
+        .filter(([key]) => details[key])
+        .map(([key, label]) => `${label}: ${details[key]}`)
+        .join('. ')
+      voiceAssistant?.speakResponse?.(summary ? `Here is your resume profile. ${summary}` : 'Your resume profile is empty.')
+      return true
+    }
+    if (isProfileSaveRequest(text)) {
+      pendingProfileFieldRef.current = null
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      if (!profileRef.current) { setError('Your resume profile is still loading. Please try again.'); return true }
+      const saved = await persistProfile(profileRef.current)
+      voiceAssistant?.speakResponse?.(saved ? 'Your resume profile is saved.' : 'I could not save your resume profile. Please check the error on screen.')
+      return true
+    }
+    const update = parseProfileUpdateRequest(text)
+    if (update) {
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+    }
+    if (!update && /^(?:please )?(?:(?:i (?:want|need|would like) to|i d like to) )?(?:update|change|edit|set) (?:my )?(?:resume )?profile(?: details)?(?: to .+)?$/.test(normalized)) {
+      return askForProfileField()
+    }
+    if (!update && pendingProfileQuestionRef.current === 'field') {
+      const field = getProfileFieldKey(text)
+      if (!field) {
+        voiceAssistant?.speakResponse?.('Please name a profile field, such as full name, email, phone, location, skills, education, experience, or projects.')
+        return true
+      }
+      const pendingValue = pendingProfileValueRef.current
+      pendingProfileQuestionRef.current = null
+      pendingProfileValueRef.current = ''
+      if (pendingValue) return stageProfileUpdate(field, pendingValue)
+      return askForProfileValue(field)
+    }
+    if (!update && pendingProfileFieldRef.current) {
+      if (/^cancel(?: please)?$/.test(normalized)) {
+        pendingProfileFieldRef.current = null
+        voiceAssistant?.speakResponse?.('Okay, I cancelled that field update.')
+        return true
+      }
+      if (/^(?:yes|yeah|yep|sure|okay|ok|no|nope|not now)(?: please)?$/.test(normalized)) {
+        return askForProfileValue(pendingProfileFieldRef.current)
+      }
+      const field = pendingProfileFieldRef.current
+      return stageProfileUpdate(field, String(text || '').trim().replace(/[.!?]+$/, ''))
+    }
+    if (!update) return false
+    if (!profileRef.current) { setError('Your resume profile is still loading. Please try again.'); return true }
+    const field = update.field || activeFieldRef.current
+    if (!field) {
+      return askForProfileField(update.value)
+    }
+    if (!update.value) {
+      return askForProfileValue(field)
+    }
+    if (/\b(?:and then )?(?:update|change|set|edit)\s+(?:my\s+)?(?:profile\s+)?(?:full name|name|email|phone|linkedin|github|portfolio|skills?|experience|education|projects?|location)\b/i.test(update.value)) {
+      voiceAssistant?.speakResponse?.('For accuracy, please update one profile field at a time.')
+      return true
+    }
+    pendingProfileFieldRef.current = null
+    pendingProfileQuestionRef.current = null
+    pendingProfileValueRef.current = ''
+    return stageProfileUpdate(field, update.value)
+  }
+  useEffect(() => {
+    if (!focused || !voiceAssistant) return undefined
+    const handler = (text) => voiceHandlerRef.current(text)
+    return registerPageCommandHandler(voiceAssistant, handler)
+  }, [focused, voiceAssistant])
   return <SafeAreaView style={styles.screen}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={styles.scroll}>
-    <Text style={styles.heading}>Resume profile</Text><Text style={styles.subheading}>Enter your real experience once. VoiceHire uses it to tailor resumes and match job descriptions.</Text>
-    <ErrorText>{error}</ErrorText>{notice ? <Text style={{ color: colors.green, marginTop: 12 }}>{notice}</Text> : null}
-    {!profile ? <ActivityIndicator color={colors.primary} style={{ margin: 24 }} /> : PROFILE_FIELDS.map(([key, label]) => <View key={key}>
-      <Field label={label} value={profile[key] || ''} multiline={['education', 'skills', 'experience', 'projects'].includes(key)} keyboardType={key === 'email' ? 'email-address' : 'default'} autoCapitalize={key === 'email' ? 'none' : 'sentences'} onChangeText={(value) => setProfile((old) => ({ ...old, [key]: value }))} />
-      <Pressable onPress={() => dictating(key)}><Text style={{ color: dictating === key ? colors.red : colors.primary, fontSize: 12, fontWeight: '700', paddingTop: 7 }}>{dictating === key ? 'Listening…' : '🎙 Dictate this field'}</Text></Pressable>
-    </View>)}
-    <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 18 }}>Skills and accomplishments are never invented from a job description. Your profile is private to your account.</Text>
-    <Button title={busy ? 'Saving…' : 'Save resume profile'} disabled={busy || !profile} onPress={save} style={{ marginTop: 18 }} />
+    <ScreenHeader icon="▤" title="Resume profile" description="Add your details once. VoiceHire uses them to tailor resumes for each application." />
+    <ErrorText>{error}</ErrorText>
+    {notice ? <View style={{ marginTop: 12, marginBottom: 4, padding: 12, borderRadius: 12, backgroundColor: hasUnsavedChanges ? '#fff7ed' : colors.greenBg, borderWidth: 1, borderColor: hasUnsavedChanges ? '#fed7aa' : '#a7f3d0' }}><Text style={{ color: hasUnsavedChanges ? '#9a3412' : colors.green, fontWeight: '700', fontSize: 13 }}>{notice}</Text></View> : null}
+    {hasUnsavedChanges ? <Text style={{ color: '#9a3412', fontSize: 12, lineHeight: 18, marginBottom: 8 }}>These changes are not saved yet. Say “save my profile” or “discard changes”.</Text> : null}
+    {!profile ? <ActivityIndicator color={colors.primary} style={{ margin: 24 }} /> : <View style={[styles.card, { marginTop: 0, padding: 18 }]}>
+      {PROFILE_FIELDS.map(([key, label]) => <View key={key}>
+        <Field label={label} value={profile[key] || ''} multiline={['education', 'skills', 'experience', 'projects'].includes(key)} keyboardType={key === 'email' ? 'email-address' : 'default'} autoCapitalize={key === 'email' ? 'none' : 'sentences'} onFocus={() => { activeFieldRef.current = key }} onChangeText={(value) => {
+          const updated = { ...(profileRef.current || {}), [key]: value }
+          profileRef.current = updated
+          setProfile(updated)
+          setHasUnsavedChanges(true)
+          setNotice('Profile draft updated. Save your changes when you are ready.')
+        }} />
+        <Pressable onPress={() => dictating(key)} accessibilityRole="button" style={{ alignSelf: 'flex-start', marginTop: 7, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 9, backgroundColor: dictating === key ? colors.redBg : colors.indigoSoft }}>
+          <Text style={{ color: dictating === key ? colors.red : colors.primaryDark, fontSize: 11, fontWeight: '700' }}>{dictating === key ? 'Listening…' : '🎙  Dictate this field'}</Text>
+        </Pressable>
+      </View>)}
+      <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 18 }}>Skills and accomplishments are never invented from a job description. Your profile is private to your account.</Text>
+      <Button title={busy ? 'Saving…' : 'Save resume profile'} disabled={busy || !profile} onPress={save} style={{ marginTop: 18 }} />
+    </View>}
   </ScrollView></KeyboardAvoidingView></SafeAreaView>
 }
 
 function SavedResumesScreen() {
+  const focused = useIsFocused()
+  const voiceAssistant = useContext(VoiceAssistantContext)
   const [items, setItems] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(null)
-  async function load() { try { setItems(await api.savedResumes()); setError('') } catch (e) { setError(e.message) } }
+  const itemsRef = React.useRef(items); itemsRef.current = items
+  const voiceHandlerRef = React.useRef(null)
+  async function load() {
+    try {
+      const result = await api.savedResumes()
+      setItems(result); itemsRef.current = result; setError('')
+    } catch (e) { setError(e.message) }
+  }
   useEffect(() => { load() }, [])
   async function download(item) {
     setBusy(item.id); setError('')
-    try { const result = await api.downloadResume(item.id); await shareBlob(result.data, item.filename) }
-    catch (e) { setError(e.message) } finally { setBusy(null) }
+    try { const result = await api.downloadResume(item.id); await shareBlob(result.data, item.filename); return true }
+    catch (e) { setError(e.message); return false } finally { setBusy(null) }
   }
+  voiceHandlerRef.current = async (text) => {
+    if (isSavedResumesRequest(text)) {
+      let resumes = itemsRef.current
+      if (resumes === null) {
+        resumes = await api.savedResumes()
+        setItems(resumes); itemsRef.current = resumes
+      }
+      if (!resumes.length) {
+        voiceAssistant?.speakResponse?.('You do not have any saved resumes yet.')
+      } else {
+        const names = resumes.slice(0, 5).map((item, index) => `Number ${index + 1}, ${item.title} for ${item.company}.`)
+        voiceAssistant?.speakResponse?.(`You have ${resumes.length} saved resumes. ${names.join(' ')}`)
+      }
+      return true
+    }
+    const command = normalizeVoiceText(text)
+    const match = command.match(/^(?:please )?(?:download|open)\s+(?:my\s+)?(?:the\s+)?(first|second|third|fourth|fifth|last|latest|number \d+|\d+)\s+(?:saved\s+)?resume(?:\s+please)?$/)
+    if (!match) {
+      if (/^(?:please )?(?:download|open)\b.*\b(?:saved )?resumes?\b/.test(command)) {
+        voiceAssistant?.speakResponse?.('Which saved resume do you mean? Say “download the first resume” or give me its number.')
+        return true
+      }
+      return false
+    }
+    let resumes = itemsRef.current
+    if (resumes === null) {
+      resumes = await api.savedResumes()
+      setItems(resumes); itemsRef.current = resumes
+    }
+    const index = ({ first: 0, second: 1, third: 2, fourth: 3, fifth: 4 })[match[1]] ??
+      (match[1] === 'last' || match[1] === 'latest' ? resumes.length - 1 : Number(match[1].replace('number ', '')) - 1)
+    const resume = resumes[index]
+    if (!resume) {
+      voiceAssistant?.speakResponse?.(`There is no resume number ${index + 1}.`)
+      return true
+    }
+    voiceAssistant?.speakResponse?.(`Opening share options for ${resume.title}.`)
+    await download(resume)
+    return true
+  }
+  useEffect(() => {
+    if (!focused || !voiceAssistant) return undefined
+    const handler = (text) => voiceHandlerRef.current(text)
+    return registerPageCommandHandler(voiceAssistant, handler)
+  }, [focused, voiceAssistant])
   return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.id)} contentContainerStyle={styles.scroll} onRefresh={load} refreshing={items === null}
-    ListHeaderComponent={<><Text style={styles.heading}>My resumes</Text><Text style={styles.subheading}>Tailored PDF resumes saved to your account.</Text><ErrorText>{error}</ErrorText>{items === null && !error ? <ActivityIndicator color={colors.primary} style={{ margin: 24 }} /> : null}</>}
-    ListEmptyComponent={items && <View style={styles.card}><Text style={{ fontWeight: '700', color: colors.ink }}>No saved PDFs yet</Text><Text style={styles.subheading}>Generate a tailored resume when applying for a job.</Text></View>}
-    renderItem={({ item }) => <View style={[styles.card, { flexDirection: 'row', alignItems: 'center', gap: 12 }]}><Text style={{ fontSize: 24 }}>📄</Text><View style={{ flex: 1 }}><Text style={{ color: colors.ink, fontWeight: '800' }}>{item.title}</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>{item.company} · {item.filename}</Text></View><Pressable disabled={busy !== null} onPress={() => download(item)}><Text style={{ color: colors.primary, fontWeight: '800' }}>{busy === item.id ? '…' : 'Download'}</Text></Pressable></View>} /></SafeAreaView>
+    ListHeaderComponent={<><ScreenHeader icon="▧" title="My resumes" description="Your job-tailored PDFs are saved here and ready to download." /><ErrorText>{error}</ErrorText>{items === null && !error ? <ActivityIndicator color={colors.primary} style={{ margin: 24 }} /> : null}</>}
+    ListEmptyComponent={items && <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}><Text style={{ color: colors.primary, fontSize: 23, fontWeight: '800' }}>PDF</Text><Text style={{ fontWeight: '800', color: colors.ink, marginTop: 8 }}>No saved resumes yet</Text><Text style={[styles.subheading, { textAlign: 'center' }]}>Generate a tailored resume when applying for a job.</Text></View>}
+    renderItem={({ item }) => <View style={[styles.card, { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }]}>
+      <View style={{ width: 44, height: 44, borderRadius: 13, backgroundColor: colors.violetSoft, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: colors.violet, fontSize: 11, fontWeight: '800' }}>PDF</Text></View>
+      <View style={{ flex: 1 }}><Text style={{ color: colors.ink, fontWeight: '800' }}>{item.title}</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>{item.company} · {item.filename}</Text></View>
+      <Pressable disabled={busy !== null} onPress={() => download(item)} style={[styles.secondaryButton, { minHeight: 38, paddingHorizontal: 10, opacity: busy !== null && busy !== item.id ? 0.55 : 1 }]}>
+        <Text style={styles.secondaryText}>{busy === item.id ? '…' : 'Download'}</Text>
+      </Pressable>
+    </View>} /></SafeAreaView>
 }
 
 function MainTabs() {
-  return <Tabs.Navigator screenOptions={({ route }) => ({ headerShown: false, tabBarActiveTintColor: colors.primary, tabBarInactiveTintColor: '#64748b', tabBarLabelStyle: { fontSize: 11, fontWeight: '700' }, tabBarStyle: { height: 64, paddingTop: 7, paddingBottom: 7 }, tabBarIcon: ({ focused }) => <Text style={{ fontSize: 18, opacity: focused ? 1 : 0.6 }}>{({ Search: '⌕', Applications: '▤', Resume: '✎', Saved: '▧' })[route.name]}</Text> })}>
+  return <Tabs.Navigator screenOptions={({ route }) => ({
+    headerShown: false,
+    tabBarActiveTintColor: colors.primary,
+    tabBarInactiveTintColor: '#64748b',
+    tabBarLabelStyle: { fontSize: 10, fontWeight: '700', marginTop: 1 },
+    tabBarStyle: { height: 70, paddingTop: 7, paddingBottom: 7, backgroundColor: '#fff', borderTopColor: '#e8edf5', elevation: 12 },
+    tabBarIcon: ({ focused }) => <View style={{ width: 32, height: 26, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: focused ? colors.indigoSoft : 'transparent' }}>
+      <Text style={{ color: focused ? colors.primary : '#94a3b8', fontSize: 17, fontWeight: '700' }}>{({ Search: '⌕', Applications: '▤', Resume: '✎', Saved: '▧' })[route.name]}</Text>
+    </View>,
+  })}>
     <Tabs.Screen name="Search" component={HomeScreen} options={{ title: 'Find jobs' }} />
     <Tabs.Screen name="Applications" component={ApplicationsScreen} options={{ title: 'Applied' }} />
     <Tabs.Screen name="Resume" component={ResumeProfileScreen} options={{ title: 'Profile' }} />
@@ -348,13 +993,493 @@ function MainTabs() {
   </Tabs.Navigator>
 }
 
+function getActiveRouteName(state) {
+  if (!state?.routes?.length) return null
+  const route = state.routes[state.index ?? 0]
+  return route.state ? getActiveRouteName(route.state) : route.name
+}
+
+function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
+  const [enabled, setEnabled] = React.useState(false)
+  const [listening, setListening] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [level, setLevel] = React.useState(0)
+  const [appActive, setAppActive] = React.useState(AppState.currentState === 'active')
+  const enabledRef = React.useRef(false)
+  const appActiveRef = React.useRef(AppState.currentState === 'active')
+  const recognizingRef = React.useRef(false)
+  const startingRef = React.useRef(false)
+  const processingRef = React.useRef(false)
+  const activationInFlightRef = React.useRef(false)
+  const introducedRef = React.useRef(false)
+  const pendingConfirmationRef = React.useRef(null)
+  const speechOutputRef = React.useRef(false)
+  const interruptOnlyRef = React.useRef(false)
+  const assistantSpeechTextRef = React.useRef('')
+  const assistantSpeechCursorRef = React.useRef(0)
+  const assistantSpeechStartedAtRef = React.useRef(0)
+  const speechRunRef = React.useRef(0)
+  const speechFallbackTimerRef = React.useRef(null)
+  const mountedRef = React.useRef(true)
+  const restartTimerRef = React.useRef(null)
+  const startRecognitionRef = React.useRef(null)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  function scheduleRecognition(delay = 600, interruptOnly = false) {
+    if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
+    restartTimerRef.current = setTimeout(() => {
+      restartTimerRef.current = null
+      startRecognitionRef.current?.(interruptOnly)
+    }, delay)
+  }
+
+  function stopAssistantSpeech() {
+    if (!speechOutputRef.current) return
+    speechRunRef.current += 1
+    speechOutputRef.current = false
+    assistantSpeechTextRef.current = ''
+    assistantSpeechCursorRef.current = 0
+    assistantSpeechStartedAtRef.current = 0
+    interruptOnlyRef.current = false
+    if (speechFallbackTimerRef.current) {
+      clearTimeout(speechFallbackTimerRef.current)
+      speechFallbackTimerRef.current = null
+    }
+    Speech.stop()
+  }
+
+  function speakAssistant(text) {
+    const message = String(text || '').trim()
+    if (!message) return
+    if (speechFallbackTimerRef.current) {
+      clearTimeout(speechFallbackTimerRef.current)
+      speechFallbackTimerRef.current = null
+    }
+    const run = ++speechRunRef.current
+    Speech.stop()
+    speechOutputRef.current = true
+    assistantSpeechTextRef.current = message
+    assistantSpeechCursorRef.current = 0
+    assistantSpeechStartedAtRef.current = Date.now()
+    let completed = false
+    const finishSpeaking = () => {
+      if (completed) return
+      completed = true
+      if (speechRunRef.current !== run) return
+      if (speechFallbackTimerRef.current) {
+        clearTimeout(speechFallbackTimerRef.current)
+        speechFallbackTimerRef.current = null
+      }
+      speechOutputRef.current = false
+      assistantSpeechTextRef.current = ''
+      assistantSpeechCursorRef.current = 0
+      assistantSpeechStartedAtRef.current = 0
+      interruptOnlyRef.current = false
+      if (mountedRef.current && enabledRef.current && appActiveRef.current) scheduleRecognition(400)
+    }
+    speechFallbackTimerRef.current = setTimeout(finishSpeaking, Math.min(30000, Math.max(5000, message.length * 80 + 2000)))
+    try {
+      Speech.speak(message, {
+        language: 'en-IN',
+        rate: 0.96,
+        onStart: () => {
+          if (speechRunRef.current === run) assistantSpeechStartedAtRef.current = Date.now()
+        },
+        onBoundary: (event) => {
+          if (speechRunRef.current === run && Number.isFinite(event?.charIndex)) {
+            assistantSpeechCursorRef.current = event.charIndex
+          }
+        },
+        onDone: finishSpeaking,
+        onStopped: finishSpeaking,
+        onError: (e) => {
+          finishSpeaking()
+          if (mountedRef.current) setError(e.message || 'The voice response could not be played.')
+        },
+      })
+      scheduleRecognition(300, true)
+    } catch (e) {
+      finishSpeaking()
+      if (mountedRef.current) setError(e.message || 'The voice response could not be played.')
+    }
+  }
+
+  function setHandsFree(next) {
+    enabledRef.current = next
+    voiceAssistant.handsFreeEnabled = next
+    setEnabled(next)
+    setError('')
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current)
+      restartTimerRef.current = null
+    }
+    if (!next) {
+      speechRunRef.current += 1
+      if (recognizingRef.current) ExpoSpeechRecognitionModule.abort()
+      speechOutputRef.current = false
+      interruptOnlyRef.current = false
+      assistantSpeechTextRef.current = ''
+      assistantSpeechCursorRef.current = 0
+      assistantSpeechStartedAtRef.current = 0
+      if (speechFallbackTimerRef.current) {
+        clearTimeout(speechFallbackTimerRef.current)
+        speechFallbackTimerRef.current = null
+      }
+      Speech.stop()
+    }
+  }
+
+  async function startRecognition(interruptOnly = false) {
+    if (!enabledRef.current || !appActiveRef.current || recognizingRef.current || startingRef.current || processingRef.current) return
+    if (interruptOnly && !speechOutputRef.current) interruptOnly = false
+    if (speechOutputRef.current && !interruptOnly) return
+    startingRef.current = true
+    interruptOnlyRef.current = interruptOnly
+    try {
+      ExpoSpeechRecognitionModule.start({ ...VOICE_SEARCH_OPTIONS })
+    } catch (e) {
+      if (mountedRef.current) setError(e.message || 'Speech recognition could not start. Check microphone and speech permissions.')
+    } finally {
+      startingRef.current = false
+    }
+  }
+  startRecognitionRef.current = startRecognition
+
+  async function activateHandsFree() {
+    if (activationInFlightRef.current) return
+    activationInFlightRef.current = true
+    try {
+      let permission = await ExpoSpeechRecognitionModule.getPermissionsAsync()
+      if (!permission.granted) permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync()
+      if (!permission.granted) {
+        setError('Microphone and speech recognition permission are required. Allow them in device settings to use the voice assistant.')
+        return
+      }
+      setHandsFree(true)
+      if (!introducedRef.current) {
+        introducedRef.current = true
+        speakAssistant('Hi, I’m VoiceHire, your job search assistant. I can help you find jobs, refine filters, manage applications, and work on your resume. What would you like to do?')
+      }
+    } catch (e) {
+      if (mountedRef.current) setError(e.message || 'Could not request microphone permission.')
+    } finally {
+      activationInFlightRef.current = false
+    }
+  }
+
+  React.useEffect(() => {
+    void activateHandsFree()
+  }, [voiceAssistant])
+
+  React.useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      const active = state === 'active'
+      appActiveRef.current = active
+      setAppActive(active)
+      if (!active) {
+        if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
+        restartTimerRef.current = null
+        if (recognizingRef.current) ExpoSpeechRecognitionModule.abort()
+        if (speechFallbackTimerRef.current) {
+          clearTimeout(speechFallbackTimerRef.current)
+          speechFallbackTimerRef.current = null
+        }
+        Speech.stop()
+        speechRunRef.current += 1
+        speechOutputRef.current = false
+        interruptOnlyRef.current = false
+        assistantSpeechTextRef.current = ''
+        assistantSpeechCursorRef.current = 0
+        assistantSpeechStartedAtRef.current = 0
+      } else {
+        scheduleRecognition(400)
+      }
+    })
+    return () => subscription.remove()
+  }, [])
+
+  React.useEffect(() => {
+    if (enabled && appActive) scheduleRecognition(300)
+    else if (!enabled && recognizingRef.current) ExpoSpeechRecognitionModule.abort()
+    return () => {
+      if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
+      restartTimerRef.current = null
+    }
+  }, [enabled, appActive])
+
+  React.useEffect(() => () => {
+    if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
+    if (speechFallbackTimerRef.current) clearTimeout(speechFallbackTimerRef.current)
+    if (recognizingRef.current) ExpoSpeechRecognitionModule.abort()
+    Speech.stop()
+    speechRunRef.current += 1
+    enabledRef.current = false
+    voiceAssistant.handsFreeEnabled = false
+    voiceAssistant.toggleHandsFree = null
+    voiceAssistant.speakResponse = null
+  }, [voiceAssistant])
+
+  async function toggleHandsFree() {
+    if (enabledRef.current) {
+      setHandsFree(false)
+      return
+    }
+    await activateHandsFree()
+  }
+  voiceAssistant.toggleHandsFree = toggleHandsFree
+  voiceAssistant.speakResponse = speakAssistant
+  React.useEffect(() => {
+    const status = { enabled, listening, error }
+    voiceAssistant.handsFreeEnabled = enabled
+    voiceAssistant.handsFreeListening = listening
+    voiceAssistant.handsFreeError = error
+    voiceAssistant.handsFreeLevel = level
+    voiceAssistant.listeners.forEach((listener) => listener(status))
+  }, [enabled, listening, error, level, voiceAssistant])
+
+  async function dispatchCommand(text) {
+    const interruption = parseInterruption(text)
+    if (interruption) {
+      if (speechOutputRef.current) stopAssistantSpeech()
+      if (interruption.remainder) text = interruption.remainder
+      else if (!/^cancel\b/.test(normalizeVoiceText(text))) return
+    }
+    const normalized = normalizeVoiceText(text)
+    const route = getActiveRouteName(navigationRef.getRootState())
+    if (pendingConfirmationRef.current === 'signout') {
+      if (/^(?:yes|yeah|yep|sure|okay|ok|confirm|do it)(?:\s+please)?$/.test(normalized)) {
+        pendingConfirmationRef.current = null
+        if (!onSignOut) {
+          setError('Sign out is not available right now. Please try again.')
+          return
+        }
+        setHandsFree(false)
+        await onSignOut()
+        return
+      }
+      if (/^(?:no|nope|cancel|keep me signed in)(?:\s+please)?$/.test(normalized)) {
+        pendingConfirmationRef.current = null
+        speakAssistant('Okay, I will keep you signed in.')
+        return
+      }
+      pendingConfirmationRef.current = null
+    }
+    if (SIGN_OUT_RE.test(normalized)) {
+      pendingConfirmationRef.current = 'signout'
+      speakAssistant('Do you want me to sign out? Say yes or no. Your sign-in credentials stay typed, not spoken.')
+      return
+    }
+    if (APP_PAGES_HELP_RE.test(normalized)) {
+      speakAssistant('The app pages are Find jobs, Applied, Profile, and My resumes. Say “open Find jobs”, “go to Applied”, “open Profile”, or “show My resumes”. On Find jobs, search, open a job, apply, or give feedback. On Applied, read or refresh your applications, ask how many you have, or ask for the status of a numbered application. On Profile, read your details or say “update my skills to Python and SQL”; I will ask before saving, and you can say yes, no, or discard changes. In My resumes, list saved resumes or download one by number. Say “back” to return to the previous tab. Say “sign out” when you want to leave; I will ask you to confirm. Sign-in credentials must be typed.')
+      return
+    }
+    if (/^(?:what page am i on|where am i|which page is open)$/.test(normalized)) {
+      const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
+      speakAssistant(`You are on ${pageLabels[route] || 'the sign-in page'}.`)
+      return
+    }
+    const pageAction = getVoicePageAction(text)
+    if (pageAction) {
+      if (route === pageAction && voiceAssistant.pageCommandHandler) {
+        const handled = await voiceAssistant.pageCommandHandler(text)
+        if (handled) return
+        speakAssistant(`I can’t match that action on ${pageAction === 'Applications' ? 'Applied' : pageAction === 'Resume' ? 'Profile' : 'My resumes'}. Ask what you can do on this page for examples.`)
+        return
+      } else {
+        voiceAssistant.pendingPageCommand = text
+        navigationRef.navigate('Main', { screen: pageAction })
+        setError('')
+        return
+      }
+    }
+    const destination = getVoiceDestination(text)
+    if (destination) {
+      navigationRef.navigate('Main', { screen: destination })
+      setError('')
+      const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
+      speakAssistant(`Opening ${pageLabels[destination]}.`)
+      return
+    }
+    if (/^(?:please\s+)?(?:go\s+)?back(?:\s+please)?$|^(?:close|dismiss)(?:\s+(?:this|it|job))?$/i.test(normalized)) {
+      if (route === 'Search' && voiceAssistant.homeCommandHandler) {
+        const handled = await voiceAssistant.homeCommandHandler('back')
+        if (handled !== false) return
+      }
+      const destination = voiceAssistant.navigateBack?.()
+      const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
+      speakAssistant(destination ? `Back to ${pageLabels[destination] || 'the previous page'}.` : 'You are already on Find jobs.')
+      return
+    }
+    if (route && route !== 'Search' && voiceAssistant.pageCommandHandler) {
+      const handled = await voiceAssistant.pageCommandHandler(text)
+      if (handled) {
+        setError('')
+        return
+      }
+    }
+    if (route !== 'Search') {
+      if (!isJobSearchRequest(text)) {
+        const pageHelp = {
+          Applications: 'On Applied, say “read my applications”, “how many applications do I have”, “refresh my applications”, or “what is the status of my first application”.',
+          Resume: 'On Profile, read or update your resume details. I will ask before saving a voice edit; say yes to save, no to keep editing, or “discard changes”.',
+          Saved: 'In My resumes, I can list your saved resumes or download one. Say “show my saved resumes” or “download the first resume.”',
+        }
+        speakAssistant(pageHelp[route] || 'I can help you search jobs or open the app pages. Ask “what pages are available?” for options.')
+        return
+      }
+      voiceAssistant.pendingPageCommand = text
+      navigationRef.navigate('Main', { screen: 'Search' })
+      return
+    }
+    if (!voiceAssistant.homeCommandHandler) {
+      setError('Job search is not ready yet. Please try that command again.')
+      return
+    }
+    await voiceAssistant.homeCommandHandler(text)
+    setError('')
+  }
+
+  useSpeechRecognitionEvent('start', () => {
+    if (!enabledRef.current) return
+    recognizingRef.current = true
+    setListening(true)
+    setLevel(0)
+  })
+  useSpeechRecognitionEvent('volumechange', (event) => {
+    if (enabledRef.current) setLevel(Math.max(0, Math.min(1, (event.value + 2) / 12)))
+  })
+  useSpeechRecognitionEvent('speechstart', () => {
+    if (enabledRef.current && !speechOutputRef.current) interruptOnlyRef.current = false
+  })
+  useSpeechRecognitionEvent('result', (event) => {
+    if (!enabledRef.current) return
+    const phrase = event.results?.[0]?.transcript?.trim()
+    if (!phrase) return
+    const interruption = parseInterruption(phrase)
+    if (speechOutputRef.current) {
+      const elapsed = Math.max(0, Date.now() - assistantSpeechStartedAtRef.current)
+      const estimatedCursor = Math.floor(elapsed * 0.015)
+      const speechCursor = assistantSpeechCursorRef.current || estimatedCursor
+      if (!interruption && isLikelyAssistantEcho(phrase, assistantSpeechTextRef.current, speechCursor)) return
+      stopAssistantSpeech()
+    } else if (interruptOnlyRef.current && !interruption) {
+      return
+    }
+    voiceAssistant.homeTranscriptHandler?.(phrase)
+    if (!event.isFinal || processingRef.current) return
+    const command = interruption?.remainder || phrase
+    if (interruption && !interruption.remainder && !/^cancel\b/.test(normalizeVoiceText(phrase))) return
+
+    processingRef.current = true
+    dispatchCommand(command).catch((e) => {
+      setError(e.message || 'The voice command could not be completed.')
+    }).finally(() => {
+      processingRef.current = false
+      if (enabledRef.current && appActiveRef.current) {
+        const interruptOnly = speechOutputRef.current
+        scheduleRecognition(interruptOnly ? 150 : 700, interruptOnly)
+      }
+    })
+  })
+  useSpeechRecognitionEvent('end', () => {
+    recognizingRef.current = false
+    setListening(false)
+    setLevel(0)
+    if (enabledRef.current && appActiveRef.current && !processingRef.current) {
+      const interruptOnly = speechOutputRef.current
+      if (!interruptOnly) interruptOnlyRef.current = false
+      scheduleRecognition(600, interruptOnly)
+    }
+  })
+  useSpeechRecognitionEvent('error', (event) => {
+    if (!enabledRef.current || event.error === 'aborted' || event.error === 'no-speech') return
+    const reason = event.error === 'network'
+      ? 'Speech recognition is unavailable right now. Check your connection, then tap the microphone to retry.'
+      : event.message || 'Speech recognition encountered an error.'
+    if (['network', 'not-allowed', 'service-not-allowed', 'service-not-available', 'language-not-supported'].includes(event.error)) {
+      setHandsFree(false)
+      setError(reason)
+    } else {
+      setError(reason)
+    }
+  })
+
+  return null
+}
+
 export default function App() {
   return <AuthProvider><AppShell /></AuthProvider>
 }
 function AppShell() {
   const auth = useAuth()
+  const routeHistoryRef = React.useRef([])
+  const currentRouteRef = React.useRef(null)
+  const expectedBackRouteRef = React.useRef(null)
+  const voiceAssistant = React.useRef({
+    homeCommandHandler: null,
+    homeTranscriptHandler: null,
+    pageCommandHandler: null,
+    pendingPageCommand: null,
+    navigateBack: null,
+    speakResponse: null,
+    handsFreeEnabled: false,
+    handsFreeListening: false,
+    handsFreeError: '',
+    handsFreeLevel: 0,
+    toggleHandsFree: null,
+    listeners: new Set(),
+  }).current
+  function recordNavigation(state) {
+    const route = getActiveRouteName(state || navigationRef.getRootState())
+    if (!route) return
+    if (route === 'SignIn') {
+      routeHistoryRef.current = []
+      currentRouteRef.current = route
+      expectedBackRouteRef.current = null
+      return
+    }
+    if (!currentRouteRef.current || currentRouteRef.current === 'SignIn') {
+      routeHistoryRef.current = [route]
+      currentRouteRef.current = route
+      expectedBackRouteRef.current = null
+      return
+    }
+    if (expectedBackRouteRef.current === route) {
+      expectedBackRouteRef.current = null
+      currentRouteRef.current = route
+      return
+    }
+    if (route !== currentRouteRef.current) {
+      routeHistoryRef.current.push(route)
+      currentRouteRef.current = route
+    }
+  }
+  function navigateBack() {
+    const history = routeHistoryRef.current
+    const current = currentRouteRef.current
+    const destination = getVoiceBackDestination(history, current)
+    if (!destination) return null
+    const currentIndex = history.lastIndexOf(current)
+    if (currentIndex > 0) history.splice(currentIndex)
+    else history.splice(0, history.length, destination)
+    expectedBackRouteRef.current = destination
+    currentRouteRef.current = destination
+    navigationRef.navigate('Main', { screen: destination })
+    return destination
+  }
+  voiceAssistant.navigateBack = navigateBack
   if (!auth.ready) return <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center' }]}><ActivityIndicator size="large" color={colors.primary} /></View>
-  return <><StatusBar barStyle="dark-content" backgroundColor={colors.canvas} /><NavigationContainer>
-    {auth.user ? <Stack.Navigator screenOptions={{ headerShown: false }}><Stack.Screen name="Main" component={MainTabs} /></Stack.Navigator> : <Stack.Navigator screenOptions={{ headerShown: false }}><Stack.Screen name="SignIn" component={LoginScreen} /></Stack.Navigator>}
-  </NavigationContainer></>
+  return <VoiceAssistantContext.Provider value={voiceAssistant}>
+    <StatusBar barStyle="dark-content" backgroundColor={colors.canvas} />
+    <View style={{ flex: 1 }}>
+      <NavigationContainer ref={navigationRef} onReady={recordNavigation} onStateChange={recordNavigation}>
+        {auth.user ? <Stack.Navigator screenOptions={{ headerShown: false }}><Stack.Screen name="Main" component={MainTabs} /></Stack.Navigator> : <Stack.Navigator screenOptions={{ headerShown: false }}><Stack.Screen name="SignIn" component={LoginScreen} /></Stack.Navigator>}
+      </NavigationContainer>
+      {auth.user && <HandsFreeVoiceAssistant voiceAssistant={voiceAssistant} onSignOut={auth.signOut} />}
+    </View>
+  </VoiceAssistantContext.Provider>
 }

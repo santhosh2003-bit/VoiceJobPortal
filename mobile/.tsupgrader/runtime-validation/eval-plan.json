@@ -1,0 +1,40 @@
+{
+  "generatedAt": "2026-11-28T19:30:00Z",
+  "generatedOnPlatform": "win32",
+  "projectType": "other",
+  "assertions": [
+    {
+      "name": "tests-pass",
+      "kind": "process",
+      "command": "npm",
+      "args": ["test"],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "android-javascript-bundle",
+      "kind": "process",
+      "command": "npx",
+      "args": ["expo", "export", "--platform", "android"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 300
+    },
+    {
+      "name": "android-debug-build",
+      "kind": "process",
+      "command":       "cmd.exe",
+      "cwd": "android",
+      "args": [
+        "/d",
+        "/s",
+        "/c",
+        "gradlew.bat app:assembleDebug -x lint -x test --configure-on-demand --build-cache -PreactNativeArchitectures=arm64-v8a"
+      ],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 900
+    }
+  ]
+}

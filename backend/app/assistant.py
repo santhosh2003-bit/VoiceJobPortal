@@ -19,11 +19,21 @@ from typing import Any
 
 from . import jobs as repo
 from . import nlp
-from .textnorm import lower_words
+from . import recommendations
+from .textnorm import lower_words, search_tokens
 
 # ------------------------------------------------------------ patterns
-STOP_RE = re.compile(r"^(?:please\s+)?(?:ok(?:ay)?\s+)?(?:stop|cancel|quiet|silence|pause|enough|shut up|be quiet"
-                     r"|stop talking|stop speaking|that s enough|thats enough)\b")
+STOP_RE = re.compile(
+    r"^(?:please\s+)?(?:ok(?:ay)?\s+)?(?:stop(?:\s+(?:talking|speaking|now))?|cancel(?:\s+(?:that|this|it))?"
+    r"|quiet|silence|pause|enough|shut up|be quiet|that s enough|thats enough|that is enough)"
+    r"(?:\s+please)?$"
+)
+DISLIKE_RE = re.compile(
+    r"^(?:(?:i\s+)?(?:don\s+t|do\s+not)\s+(?:like|want)\s+(?:(?:this|that)\s+job|(?:these|those)\s+jobs|it|them)"
+    r"|(?:i\s+)?(?:am\s+)?not interested(?:\s+in\s+(?:(?:this|that)\s+job|(?:these|those)\s+jobs))?"
+    r"|(?:i\s+)?not for me|not a good fit|bad fit|poor fit|i dislike (?:this|that) job|this is not a good fit)"
+    r"(?:\s+please)?$"
+)
 GREET_RE = re.compile(r"^(?:hi|hello|hey|hii|hai|namaste|good (?:morning|afternoon|evening))"
                       r"(?:\s+(?:there|assistant|bot|voicehire))?$")
 HELP_RE = re.compile(r"\b(?:help|what can you do|how (?:does this|do i use|to use) (?:work|this|it)?|what (?:should|can) i say|commands)\b")
@@ -31,11 +41,14 @@ CLEAR_RE = re.compile(r"\b(?:clear|reset|remove|delete)\s+(?:all\s+)?(?:the\s+|m
                       r"|\bstart (?:over|again)\b"
                       r"|\b(?:show|list|display|give)\s+(?:me\s+)?all\s+(?:the\s+)?(?:jobs|openings|vacancies|positions)\b"
                       r"|^all jobs$")
-CLOSE_RE = re.compile(r"\b(?:close|exit|dismiss|hide)\b|\bgo back\b|\bback to (?:the\s+)?(?:list|results|jobs)\b")
+CLOSE_RE = re.compile(
+    r"^(?:please\s+)?(?:close|exit|dismiss|hide|go back|back to (?:the\s+)?(?:list|results|jobs))"
+    r"(?:\s+please)?$"
+)
 HOW_APPLY_RE = re.compile(r"\bhow (?:do|can|to|should) (?:i\s+)?apply\b")
 APPLY_RE = re.compile(r"\bapply\b|\bsubmit (?:my\s+)?application\b|\bsend (?:my\s+)?(?:resume|cv|application)\b")
-NEXT_RE = re.compile(r"\bnext\b")
-PREV_RE = re.compile(r"\b(?:previous|prev|go back one|one before)\b")
+NEXT_RE = re.compile(r"^(?:please\s+)?(?:next|next job|next one)(?:\s+please)?$")
+PREV_RE = re.compile(r"^(?:please\s+)?(?:previous|previous job|prev|go back one|one before)(?:\s+please)?$")
 READ_LIST_RE = re.compile(r"\b(?:read|list|tell|say|repeat)\b.*\b(?:results?|list|jobs|them|all|matches)\b"
                           r"|\bwhat (?:jobs )?(?:did|have) you (?:find|found)\b|\bwhich jobs\b"
                           r"|\bwhat are (?:the|my) (?:results|options|matches)\b")
@@ -55,6 +68,14 @@ REFINE_RE = re.compile(r"^(?:only|just|now|also|and|but|what about|how about|sam
 REMOVE_RE = re.compile(r"\b(?:remove|clear|drop|forget|ignore|any)\s+(?:the\s+)?(location|city|salary|pay|package|experience"
                        r"|work mode|mode|job type|type|skills?|company|level|seniority|date|posted|role|keyword|sort)\b")
 SEARCHY_RE = re.compile(r"\b(?:jobs|openings|vacancies|find|search|looking for|show me)\b")
+JOB_SEARCH_REQUEST_RE = re.compile(
+    r"\b(?:jobs?|roles?|positions?|openings?|vacancies|opportunities|internships?|careers?|employment|"
+    r"development|developer|engineer|analyst|designer|accountant|recruiter|devops)\b"
+)
+PROFILE_CONTEXT_RE = re.compile(
+    r"\b(?:my\s+(?:resume\s+)?(?:profile|experience|skills?|education|projects?|location|name|email|phone)|"
+    r"resume profile|(?:what|how much|how many years of)\s+(?:work\s+)?experience\s+(?:do i have|have i))\b"
+)
 
 REMOVE_KEYS = {
     "location": ["location"], "city": ["location"], "salary": ["min_salary", "max_salary"],
@@ -62,7 +83,7 @@ REMOVE_KEYS = {
     "experience": ["experience", "experience_max"], "work mode": ["work_mode"], "mode": ["work_mode"],
     "job type": ["job_type"], "type": ["job_type"], "skill": ["skills"], "skills": ["skills"],
     "company": ["company"], "level": ["level"], "seniority": ["level"], "date": ["posted_within"],
-    "posted": ["posted_within"], "role": ["role"], "keyword": ["q"], "sort": ["sort"],
+    "posted": ["posted_within"], "role": ["role", "exclude_role"], "keyword": ["q"], "sort": ["sort"],
 }
 
 SECTIONS = [  # order matters: the first match wins
@@ -93,12 +114,11 @@ SECTION_LABEL = {
     "requirements": "requirements", "location": "location", "description": "description",
 }
 
-RELAX_STEPS = [
-    ("date", ["posted_within"]), ("salary", ["min_salary", "max_salary"]), ("experience", ["experience", "experience_max"]),
-    ("level", ["level"]), ("job type", ["job_type"]), ("work mode", ["work_mode"]), ("company", ["company"]),
-    ("skills", ["skills"]), ("location", ["location"]), ("category", ["category"]), ("keyword", ["q"]),
-]
 PRIMARY_KEYS = ("role", "q", "skills", "company", "category")
+EXCLUSION_KEYS = (
+    "exclude_role", "exclude_category", "exclude_location", "exclude_work_mode",
+    "exclude_job_type", "exclude_level", "exclude_skills", "exclude_salary_ranges",
+)
 ORDINAL_WORDS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
 
 MODE_WORD = {"Remote": "remote", "Hybrid": "hybrid", "On-site": "on-site"}
@@ -171,6 +191,15 @@ def describe(f: dict, count: int) -> str:
         near.append("at " + f["company"])
     if f.get("location"):
         near.append("in " + _join(f["location"], "or"))
+    if f.get("exclude_role"):
+        near.append("excluding " + _join(f["exclude_role"]) + " roles")
+    for key, label in (
+        ("exclude_category", "categories"), ("exclude_location", "locations"),
+        ("exclude_work_mode", "work modes"), ("exclude_job_type", "job types"),
+        ("exclude_level", "levels"), ("exclude_skills", "skills"),
+    ):
+        if f.get(key):
+            near.append("excluding " + _join(f[key]) + " " + label)
     extra: list[str] = []
     if "experience" in f:
         lo, hi = f["experience"], f.get("experience_max")
@@ -187,6 +216,10 @@ def describe(f: dict, count: int) -> str:
         extra.append(f"paying at least {_n(a)} lakhs")
     elif b is not None:
         extra.append(f"paying up to {_n(b)} lakhs")
+    for salary_range in f.get("exclude_salary_ranges", []):
+        extra.append(
+            f"excluding salaries from {_n(salary_range['min'])} to {_n(salary_range['max'])} lakhs"
+        )
     pw = f.get("posted_within")
     if pw:
         extra.append({1: "posted today", 7: "posted this week", 30: "posted this month"}.get(pw, f"posted in the last {pw} days"))
@@ -268,28 +301,23 @@ def _help(name: str) -> dict:
     return _resp("help", text, expect_reply=True, suggestions=SUGGESTIONS["start"])
 
 
-def _search(conn: sqlite3.Connection, user: dict, f: dict, *, detected: list[str] | None = None,
-            refined: bool = False, cleared: bool = False, open_index: int | None = None) -> dict:
-    f = repo.clean_filters(f)
-    total, found = repo.search_jobs(conn, f, user["id"])
-    relaxed: list[str] = []
-    if total == 0 and f:
-        trial = dict(f)
-        for label, keys in RELAX_STEPS:
-            if not any(k in trial for k in keys):
-                continue
-            for k in keys:
-                trial.pop(k, None)
-            relaxed.append(label)
-            total, found = repo.search_jobs(conn, trial, user["id"])
-            if total:
-                break
-        if total:
-            f = trial
-        else:
-            relaxed, found, total = [], [], 0
+def _app_request_fallback() -> dict:
+    return _resp(
+        "fallback",
+        "That sounds like an app request, not a job search, so I won't treat it as a job title. "
+        "I can help find and filter jobs, explain job details, and apply. For applications, your resume "
+        "profile, or saved resumes, ask for that page or use its voice actions.",
+        expect_reply=True,
+        suggestions=SUGGESTIONS["start"],
+    )
 
-    base = dict(filters=f, jobs=found, total=total, detected=detected or [], relaxed=relaxed, expect_reply=True)
+
+def _search(conn: sqlite3.Connection, user: dict, f: dict, *, detected: list[str] | None = None,
+            refined: bool = False, cleared: bool = False, open_index: int | None = None,
+            exclude_ids: list[int] | None = None) -> dict:
+    f = repo.clean_filters(f)
+    total, found = repo.search_jobs(conn, f, user["id"], exclude_ids=exclude_ids)
+    base = dict(filters=f, jobs=found, total=total, detected=detected or [], relaxed=[], expect_reply=True)
     if cleared:
         text = f"Cleared all filters. There are {total} open jobs right now. Tell me a role, skill or city to narrow it down."
         return _resp("search", text, suggestions=SUGGESTIONS["start"], **base)
@@ -298,12 +326,7 @@ def _search(conn: sqlite3.Connection, user: dict, f: dict, *, detected: list[str
                 "or say clear filters.")
         return _resp("search", text, suggestions=SUGGESTIONS["start"], **base)
 
-    lead = ""
-    if relaxed:
-        lead = (f"I couldn't find an exact match, so I widened the search by dropping the {_join(relaxed)} "
-                f"filter{'s' if len(relaxed) > 1 else ''}. ")
-    elif refined:
-        lead = "Updated. "
+    lead = "Updated. " if refined else ""
 
     target = None
     if open_index is not None and found:
@@ -439,14 +462,43 @@ def _read_list(conn: sqlite3.Connection, user: dict, result_ids: list[int]) -> d
 
 def _merge(current: dict, parsed: dict, norm: str) -> tuple[dict, bool]:
     """Refine the current search ("only remote ones") or start a new one ("python jobs")."""
-    if current and (not any(k in parsed for k in PRIMARY_KEYS) or REFINE_RE.search(norm)):
+    if current and (
+        not any(k in parsed for k in PRIMARY_KEYS) or REFINE_RE.search(norm)
+        or any(k in parsed for k in EXCLUSION_KEYS)
+    ):
         out = dict(current)
+        if parsed.get("exclude_role"):
+            aliases = repo.ROLE_EXCLUSION_ALIASES
+            excluded_words = {
+                alias
+                for role in parsed["exclude_role"]
+                for token in search_tokens(role)
+                for alias in aliases.get(token, (token,))
+            }
+            if set(search_tokens(out.get("role"))) & excluded_words:
+                out.pop("role", None)
+        for positive, negative in (
+            ("category", "exclude_category"), ("location", "exclude_location"),
+            ("work_mode", "exclude_work_mode"), ("job_type", "exclude_job_type"),
+            ("level", "exclude_level"), ("skills", "exclude_skills"),
+        ):
+            excluded = parsed.get(negative, [])
+            if positive == "skills":
+                if set(out.get(positive, [])) & set(excluded):
+                    out[positive] = [value for value in out[positive] if value not in excluded]
+                    if not out[positive]:
+                        out.pop(positive, None)
+            elif out.get(positive) in excluded:
+                out.pop(positive, None)
         if "experience" in parsed:
             out.pop("experience_max", None)
         if "min_salary" in parsed or "max_salary" in parsed:
             out.pop("min_salary", None)
             out.pop("max_salary", None)
         out.update(parsed)
+        for key in EXCLUSION_KEYS:
+            if parsed.get(key):
+                out[key] = list(dict.fromkeys([*current.get(key, []), *parsed[key]]))
         return out, True
     return dict(parsed), False
 
@@ -491,6 +543,22 @@ def _route(conn, user, norm, current_filters, result_ids, current, name, voice=F
         return _search(conn, user, {}, cleared=True)
     if HELP_RE.search(norm) and not pf:
         return _help(name)
+    if DISLIKE_RE.fullmatch(norm):
+        if not current:
+            return _resp(
+                "feedback",
+                "I can use that feedback. Open a job and say you don't like it, or tell me the role or category you want to avoid.",
+                expect_reply=True,
+                suggestions=["Open the first job", "Avoid software development jobs"],
+            )
+        recommendations.save_feedback(conn, user["id"], current, -1)
+        result = _search(
+            conn, user, current_filters, detected=["feedback"], refined=True, exclude_ids=[current]
+        )
+        prefix = "Understood. I'll avoid this job and rank similar jobs lower. "
+        result["reply"] = prefix + result["reply"]
+        result["segments"] = [{"section": None, "text": prefix}, *result["segments"]]
+        return result
 
     m = REMOVE_RE.search(norm)
     if m and current_filters:
@@ -553,6 +621,8 @@ def _route(conn, user, norm, current_filters, result_ids, current, name, voice=F
             return answer
 
     section = _detect_section(norm)
+    if PROFILE_CONTEXT_RE.search(norm) and not JOB_SEARCH_REQUEST_RE.search(norm):
+        return _app_request_fallback()
     if section and not pf and not SEARCHY_RE.search(norm):
         if target_problem:
             return _resp("job_section", target_problem, expect_reply=True)
@@ -596,9 +666,11 @@ def _route(conn, user, norm, current_filters, result_ids, current, name, voice=F
         return _search(conn, user, {}, cleared=True)
     if parsed.ignored:
         words = " ".join(parsed.ignored[:3])
-        return _resp("no_match", f"Sorry, I don't have any jobs matching {words} right now. "
-                                 "Try roles like data analyst, React developer or DevOps engineer.",
-                     expect_reply=True, suggestions=SUGGESTIONS["start"])
+        if JOB_SEARCH_REQUEST_RE.search(norm):
+            return _resp("no_match", f"Sorry, I don't have any jobs matching {words} right now. "
+                                     "Try roles like data analyst, React developer or DevOps engineer.",
+                         expect_reply=True, suggestions=SUGGESTIONS["start"])
+        return _app_request_fallback()
     return _resp("fallback", "Sorry, I didn't catch a job filter there. You can say something like "
                              "show me remote React developer jobs, or data analyst jobs in Hyderabad.",
                  expect_reply=True, suggestions=SUGGESTIONS["start"])

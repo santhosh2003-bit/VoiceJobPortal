@@ -4,9 +4,10 @@ Sign in, tap the animated voice orb on the home page and **say what job you want
 
 > "Show me remote data analyst jobs in Hyderabad with 2 years experience paying above 6 lakhs"
 
-The assistant picks the filters out of the sentence (role, city, work mode, experience, salary,
-skills, company, job type, level, posting date), shows them as chips and in the filter bar, lists the
-matching jobs from the database and **reads the results back**. Then keep talking:
+The assistant picks the filters out of the sentence (role, category, city, work mode, experience,
+salary, skills, company, job type, level and posting date), including exclusions such as “not remote”
+or “without Python”. It shows them as chips and in the filter bar, lists only jobs that satisfy the
+requested constraints, and **reads the results back**. Then keep talking:
 
 > "Open the second one" - "What are the roles and responsibilities?" - "Which skills are needed?"
 > "Does it require Tableau?" - "Only hybrid ones" - "Next job" - "Apply for this job"
@@ -25,8 +26,8 @@ the browser's built-in speech recognition (Chrome / Edge) so it still works.
 - Voice assistant panel: live transcript, chat history, detected-filter chips, suggestions, typed fallback
 - Hands-free mode: after the bot asks a question it listens again automatically
 - Tap the orb to interrupt the bot. Alt + V opens the assistant from anywhere
-- If nothing matches, the search widens automatically (drops date, salary, experience ... one at a
-  time) and says which filters it dropped
+- Explicit search constraints are never silently dropped; if nothing matches, the assistant says so
+  and keeps the filters available to refine or clear
 - Job detail drawer, apply by voice or button, "My applications" page
 - Voice-led application flow with an optional job-tailored LaTeX resume PDF
 - Private resume profile with voice dictation, Cohere summary writing, and MiKTeX compilation
@@ -91,6 +92,23 @@ the web app. It includes voice job search, job details and spoken descriptions, 
 job applications, resume profile dictation, tailored PDF generation, saved resume selection/download,
 and application history. Mobile voice input uses the device's native speech recognition; voice queries
 are still parsed and answered by the existing backend assistant.
+
+On mobile, after you sign in, VoiceHire introduces itself aloud and starts listening for requests.
+Allow microphone and speech-recognition permissions when prompted. No wake phrase or repeated mic
+tap is required: ask naturally to search or refine job filters, open or close job details, apply by
+voice, or switch between app sections. Say "stop" or "cancel" to interrupt a spoken response, and
+"back" to return to the previously visited tab. The assistant speaks its responses and resumes listening;
+recognized words appear under the search box while you speak. The header microphone control pauses
+or restarts it. Listening pauses automatically when the app is in the background.
+Voice commands can also navigate and act in one request: say "open Applied" or "show My resumes,"
+"tell me my applied jobs," "how many applications do I have," or "what is the status of my first
+application." On Profile, voice edits remain drafts until you say yes to save; say no to keep editing
+or "discard changes" to revert them. You can also say "update my skills to Python and SQL." To see the
+available sections, ask "what pages are available?" Sign-out asks for a spoken yes/no confirmation;
+sign-in credentials must be entered in the form. If a request belongs to another section, the app
+opens that section and carries out the request there.
+Unrecognized app requests stay in the current section and receive relevant voice guidance instead of
+being reported as unavailable jobs; actual job-search requests still report when no matching roles exist.
 
 Install Android Studio and its Android SDK, then run the native Expo development build (the speech
 recognition module requires a development build and does not run inside Expo Go):
@@ -173,10 +191,10 @@ experience and projects by relevance without adding claims. MiKTeX is auto-detec
 
 ## Personal job ranking
 
-Use **Good fit** or **Not for me** in a job's details, or say **"good fit"** / **"not for me"** while
-the job is open. Search filters stay hard constraints; personalization only changes the order of matching
-jobs. The per-account pairwise ranker trains after at least eight positive and eight negative ratings. Until
-then, results use search and resume-profile matches. Ratings are not shared across accounts, views are not
+Use **Good fit** or **Not for me** in a job's details, or say **"good fit"**, **"not for me"**, or
+**"I don't like this job"** while the job is open. A disliked job is removed from subsequent search
+results, and similar jobs are ranked lower immediately; the per-account pairwise ranker trains after at
+least eight positive and eight negative ratings. Ratings are not shared across accounts, views are not
 treated as labels, and the UI does not present ranking scores as hiring probabilities. The model is stored
 per user, refreshed when feedback or the resume profile changes, and fits on a bounded recent sample.
 
@@ -189,16 +207,17 @@ local runs save files under `backend/data/resumes`.
 | Goal | Example |
 |---|---|
 | Search | "Python developer jobs in Pune", "UI UX design internships", "jobs at Orchid EdTech" |
+| Exclude | "not development jobs", "avoid developer roles", "not remote or contract", "without Python", "not in Mumbai" |
 | Experience | "with 3 years experience", "2 to 5 years", "for freshers" |
-| Salary | "above 10 lakhs", "under 12 LPA", "between 6 and 10 lakhs", "stipend above 20k per month" |
+| Salary | "above 10 lakhs", "under 12 LPA", "between 6 and 10 lakhs", "not salary between 10 and 15 LPA", "stipend above 20k per month" |
 | Mode / type | "remote", "work from home", "hybrid", "on-site", "part time", "contract" |
-| Date / sort | "posted this week", "last 3 days", "highest paying", "latest" |
+| Date / sort | "posted this week", "last 3 days", "highest paying", "latest uploaded" |
 | Refine | "only remote ones", "what about Bangalore", "remove the salary filter", "clear filters" |
 | Results | "read the list", "open the second job", "tell me about job 3", "next job", "previous" |
 | Job details | "what are the responsibilities", "requirements", "skills", "salary", "benefits", "about the company", "tell me everything" |
 | Questions | "is it remote?", "does it need SQL?", "can freshers apply?" |
 | Act | "apply for this job", "stop", "close" |
-| Personalize | With a job open, say "good fit" or "not for me" |
+| Personalize | With a job open, say "good fit", "not for me", or "I don't like this job" |
 
 ## API
 
@@ -207,7 +226,7 @@ local runs save files under `backend/data/resumes`.
 | POST | `/api/auth/register`, `/api/auth/login` | create account / sign in, returns JWT |
 | GET | `/api/auth/me` | current user |
 | GET | `/api/meta` | cities, categories, skills, companies for the filter bar |
-| GET | `/api/jobs` | search with `q, role, location, work_mode, job_type, level, experience, min_salary, max_salary, skills, company, posted_within, sort` |
+| GET | `/api/jobs` | search with `q`, `role`, `category`, `location`, `work_mode`, `job_type`, `level`, experience, salary, skills, and `exclude_role`, `exclude_category`, `exclude_location`, `exclude_work_mode`, `exclude_job_type`, `exclude_level`, `exclude_skills`, `exclude_salary_ranges` (JSON array) |
 | GET | `/api/jobs/{id}` | full job: description, responsibilities, requirements, skills, benefits, company |
 | POST | `/api/jobs/{id}/apply`, GET `/api/applications` | apply / list applications |
 | GET | `/api/recommendations/status` | per-user training counts and whether the ranker is active |

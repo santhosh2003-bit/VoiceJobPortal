@@ -47,7 +47,12 @@ export const api = {
   jobs: (filters = {}) => {
     const params = new URLSearchParams()
     Object.entries(filters).forEach(([key, value]) => {
-      if (value !== undefined && value !== null && value !== '') params.set(key, Array.isArray(value) ? value.join(',') : String(value))
+      if (value !== undefined && value !== null && value !== '') {
+        const serialized = Array.isArray(value)
+          ? value.some((item) => item && typeof item === 'object') ? JSON.stringify(value) : value.join(',')
+          : String(value)
+        params.set(key, serialized)
+      }
     })
     return request(`/jobs${params.size ? `?${params}` : ''}`)
   },

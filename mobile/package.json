@@ -6,7 +6,8 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
-    "ios": "expo run:ios"
+    "ios": "expo run:ios",
+    "test": "node --test"
   },
   "dependencies": {
     "@react-navigation/bottom-tabs": "^7.4.0",

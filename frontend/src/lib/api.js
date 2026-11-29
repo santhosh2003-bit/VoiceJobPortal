@@ -34,7 +34,10 @@ function toQuery(filters) {
   for (const [key, value] of Object.entries(filters || {})) {
     if (value === null || value === undefined || value === '') continue
     if (Array.isArray(value)) {
-      if (value.length) params.set(key, value.join(','))
+      if (value.length) {
+        const serialized = value.some((item) => item && typeof item === 'object') ? JSON.stringify(value) : value.join(',')
+        params.set(key, serialized)
+      }
     } else params.set(key, String(value))
   }
   const qs = params.toString()

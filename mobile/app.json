@@ -21,6 +21,7 @@
     },
     "plugins": [
       "./plugins/withBackendHttp",
+      "./plugins/withCmakeVersion",
       ["expo-speech-recognition", {
         "microphonePermission": "Allow VoiceHire to use your microphone for voice job search.",
         "speechRecognitionPermission": "Allow VoiceHire to turn your speech into job searches."

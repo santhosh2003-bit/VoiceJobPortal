@@ -6,6 +6,7 @@ Docs:                            http://127.0.0.1:8000/docs
 from __future__ import annotations
 
 import re
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -173,16 +174,24 @@ def meta(_: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get
 def list_jobs(
     q: str | None = Query(None, description="Keyword: title, company, category or skill"),
     role: str | None = Query(None, description="Role words matched against title and category"),
+    exclude_role: str | None = Query(None, description="Comma-separated role terms to exclude"),
     category: str | None = None,
+    exclude_category: str | None = Query(None, description="Comma-separated categories to exclude"),
     location: str | None = Query(None, description="Comma-separated cities"),
+    exclude_location: str | None = Query(None, description="Comma-separated cities to exclude"),
     work_mode: str | None = Query(None, description="On-site, Hybrid or Remote"),
+    exclude_work_mode: str | None = Query(None, description="Comma-separated work modes to exclude"),
     job_type: str | None = Query(None, description="Full-time, Part-time, Contract or Internship"),
+    exclude_job_type: str | None = Query(None, description="Comma-separated job types to exclude"),
     level: str | None = None,
+    exclude_level: str | None = Query(None, description="Comma-separated seniority levels to exclude"),
     experience: float | None = Query(None, ge=0, le=40, description="Years of experience the candidate has"),
     experience_max: float | None = Query(None, ge=0, le=40),
     min_salary: float | None = Query(None, ge=0, le=500, description="Lakhs per annum"),
     max_salary: float | None = Query(None, ge=0, le=500),
+    exclude_salary_ranges: str | None = Query(None, description="JSON array of salary ranges to exclude"),
     skills: str | None = Query(None, description="Comma-separated skills (all must match)"),
+    exclude_skills: str | None = Query(None, description="Comma-separated skills to exclude"),
     company: str | None = None,
     posted_within: int | None = Query(None, ge=1, le=365, description="Days"),
     sort: str | None = Query(None, description="relevance, latest, salary_desc or salary_asc"),
@@ -190,10 +199,21 @@ def list_jobs(
     user: dict = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    try:
+        salary_ranges = json.loads(exclude_salary_ranges) if exclude_salary_ranges else None
+    except json.JSONDecodeError:
+        raise HTTPException(422, "exclude_salary_ranges must be a JSON array") from None
+    if salary_ranges is not None and not isinstance(salary_ranges, list):
+        raise HTTPException(422, "exclude_salary_ranges must be a JSON array")
     f = repo.clean_filters(dict(
-        q=q, role=role, category=category, location=location, work_mode=work_mode, job_type=job_type,
+        q=q, role=role, exclude_role=exclude_role, category=category, exclude_category=exclude_category,
+        location=location, exclude_location=exclude_location, work_mode=work_mode,
+        exclude_work_mode=exclude_work_mode, job_type=job_type, exclude_job_type=exclude_job_type,
+        exclude_level=exclude_level,
         level=level, experience=experience, experience_max=experience_max, min_salary=min_salary,
-        max_salary=max_salary, skills=skills, company=company, posted_within=posted_within, sort=sort,
+        max_salary=max_salary, exclude_salary_ranges=salary_ranges, skills=skills,
+        exclude_skills=exclude_skills, company=company,
+        posted_within=posted_within, sort=sort,
     ))
     total, found = repo.search_jobs(conn, f, user["id"], limit)
     return {"total": total, "jobs": found, "filters": f}
