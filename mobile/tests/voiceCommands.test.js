@@ -1,8 +1,31 @@
 const assert = require('node:assert/strict')
 const { describe, it } = require('node:test')
-const { getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isJobSearchRequest, isLikelyAssistantEcho, isProfileDiscardRequest, isProfileReadRequest, isProfileSaveRequest, parseApplicationsVoiceCommand, parseProfileUpdateRequest } = require('../src/voiceCommands')
+const { classifyAssistantSpeechResult, getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isClearFiltersRequest, isJobSearchRequest, isLikelyAssistantEcho, isProfileDiscardRequest, isProfileEditRequest, isProfileReadRequest, isProfileSaveRequest, parseApplicationsVoiceCommand, parseProfileUpdateRequest } = require('../src/voiceCommands')
+const { createVoiceCommandDeduper, createVoiceTurnGate, VOICE_STATE } = require('../src/voiceState')
 
 describe('voice page command routing', () => {
+  it('uses the canonical voice states and rejects stale turns', () => {
+    assert.deepEqual(Object.values(VOICE_STATE), [
+      'IDLE', 'LISTENING', 'PROCESSING', 'SPEAKING', 'INTERRUPTED', 'ERROR',
+    ])
+    const turns = createVoiceTurnGate()
+    const first = turns.begin()
+    const latest = turns.begin()
+    assert.equal(turns.isCurrent(first), false)
+    assert.equal(turns.isCurrent(latest), true)
+    turns.invalidate()
+    assert.equal(turns.isCurrent(latest), false)
+  })
+
+  it('deduplicates repeated final voice commands without blocking later repetition', () => {
+    const deduper = createVoiceCommandDeduper(1500)
+    assert.equal(deduper.accept('Show remote jobs', 1000), true)
+    assert.equal(deduper.accept('show remote jobs!', 1800), false)
+    assert.equal(deduper.accept('show remote jobs', 3000), true)
+    deduper.reset()
+    assert.equal(deduper.accept('show remote jobs', 3100), true)
+  })
+
   for (const [command, page] of [
     ['read my applications', 'Applications'],
     ['tell me about my applied jobs', 'Applications'],
@@ -10,6 +33,8 @@ describe('voice page command routing', () => {
     ['read my profile', 'Resume'],
     ['update my full name to Ada Lovelace', 'Resume'],
     ['update my profile', 'Resume'],
+    ['update my profile skills with TypeScript', 'Resume'],
+    ['could you update my profile', 'Resume'],
     ['I would like to update my profile', 'Resume'],
     ['how many applications do I have', 'Applications'],
     ['refresh my applications', 'Applications'],
@@ -44,6 +69,13 @@ describe('voice page command routing', () => {
     assert.equal(getVoiceDestination('find developer jobs'), null)
   })
 
+  it('recognizes requests to clear all job search filters', () => {
+    for (const command of ['clear filter', 'clear filters', 'clear my search filters', 'remove all the filters', 'reset search', 'show all jobs']) {
+      assert.equal(isClearFiltersRequest(command), true, command)
+    }
+    assert.equal(isClearFiltersRequest('remove the location filter'), false)
+  })
+
   it('distinguishes job searches from unrelated app requests', () => {
     assert.equal(isJobSearchRequest('not development jobs'), true)
     assert.equal(isJobSearchRequest('how do I update my profile'), false)
@@ -60,6 +92,14 @@ describe('voice page command routing', () => {
     assert.deepEqual(parseProfileUpdateRequest('I want to change my skills to Python and SQL'), {
       field: 'skills',
       value: 'Python and SQL',
+    })
+    assert.deepEqual(parseProfileUpdateRequest('update my profile skills with TypeScript'), {
+      field: 'skills',
+      value: 'TypeScript',
+    })
+    assert.deepEqual(parseProfileUpdateRequest('could you update my email address to ada@example.com'), {
+      field: 'email',
+      value: 'ada@example.com',
     })
   })
 
@@ -95,14 +135,91 @@ describe('voice page command routing', () => {
   it('recognizes explicit profile save and discard commands', () => {
     assert.equal(isProfileSaveRequest('save my profile'), true)
     assert.equal(isProfileSaveRequest('save it'), true)
+    assert.equal(isProfileEditRequest('could you update my profile'), true)
     assert.equal(isProfileDiscardRequest('discard changes'), true)
     assert.equal(isProfileDiscardRequest('cancel profile changes'), true)
   })
 
-  it('only treats recognized speech near the current TTS position as assistant echo', () => {
+  it('filters assistant playback even when the TTS cursor estimate is off', () => {
     const spoken = 'I can help you find jobs and update your resume profile. You can also open Profile.'
     assert.equal(isLikelyAssistantEcho('help you find jobs', spoken, 15), true)
     assert.equal(isLikelyAssistantEcho('open Profile', spoken, 15), false)
     assert.equal(isLikelyAssistantEcho('open Profile', spoken, 76), true)
+    assert.equal(isLikelyAssistantEcho('find jobs and update your resume', spoken, 500), true)
+    assert.equal(isLikelyAssistantEcho('find me a remote engineering role', spoken, 500), false)
+  })
+
+  it('dry-runs assistant echo, partial input, user interruption, and real user input', () => {
+    const cases = [
+      {
+        transcript: 'find jobs and update your resume',
+        spokenText: 'I can help you find jobs and update your resume profile.',
+        speechCursor: 500,
+        isFinal: true,
+        isInterruption: false,
+        expected: 'echo',
+      },
+      {
+        transcript: 'show me remote engineering roles',
+        spokenText: 'I have updated your profile successfully.',
+        speechCursor: 100,
+        isFinal: false,
+        isInterruption: false,
+        expected: 'partial',
+      },
+      {
+        transcript: 'show me remote engineering roles in Pune',
+        spokenText: 'I have updated your profile successfully.',
+        speechCursor: 100,
+        isFinal: true,
+        isInterruption: false,
+        expected: 'user',
+      },
+      {
+        transcript: 'stop talking',
+        spokenText: 'I can help you find jobs and update your resume profile.',
+        speechCursor: 100,
+        isFinal: true,
+        isInterruption: true,
+        expected: 'interrupt',
+      },
+      {
+        transcript: 'open Profile',
+        spokenText: '',
+        recentSpeechText: 'I can help you find jobs and update your resume profile. You can also open Profile.',
+        recentSpeechCursor: 88,
+        recentSpeechEndedAt: 10000,
+        now: 11000,
+        isFinal: true,
+        isInterruption: false,
+        expected: 'echo',
+      },
+      {
+        transcript: 'open Profile',
+        spokenText: '',
+        recentSpeechText: 'I can help you find jobs and update your resume profile. You can also open Profile.',
+        recentSpeechCursor: 88,
+        recentSpeechEndedAt: 10000,
+        now: 13000,
+        isFinal: true,
+        isInterruption: false,
+        expected: 'user',
+      },
+      {
+        transcript: 'I can help you find jobs',
+        spokenText: '',
+        recentSpeechText: 'I can help you find jobs and update your resume profile. You can also open Profile.',
+        recentSpeechCursor: 88,
+        recentSpeechEndedAt: 10000,
+        now: 11000,
+        isFinal: true,
+        isInterruption: false,
+        expected: 'echo',
+      },
+    ]
+
+    for (const testCase of cases) {
+      assert.equal(classifyAssistantSpeechResult(testCase), testCase.expected, testCase.transcript)
+    }
   })
 })

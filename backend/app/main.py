@@ -23,7 +23,6 @@ from . import jobs as repo
 from .config import CORS_ORIGINS, FRONTEND_DIST
 from .db import connect, get_db, init_db
 from .security import create_token, decode_token, hash_password, verify_password
-from .seed import seed
 
 
 @asynccontextmanager
@@ -31,7 +30,6 @@ async def lifespan(_: FastAPI):
     init_db()
     conn = connect()
     try:
-        seed(conn)
         nlp.refresh_vocab(conn)
         stt.refresh_dictionary(conn)
     finally:
@@ -66,11 +64,19 @@ class LoginIn(BaseModel):
     password: str = Field(..., max_length=128)
 
 
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(..., max_length=500)
+
 class AssistantIn(BaseModel):
     text: str = Field(..., max_length=500, description="What the user said (speech-to-text result)")
     filters: dict[str, Any] | None = Field(None, description="Filters currently applied in the UI")
     result_ids: list[int] = Field(default_factory=list, max_length=200, description="Job ids in on-screen order")
     current_job_id: int | None = Field(None, description="Job open in the detail panel, if any")
+    history: list[ConversationTurn] = Field(
+        default_factory=list, max_length=12,
+        description="Recent user and assistant turns used to resolve short follow-up replies",
+    )
     voice: bool = Field(False, description="Whether this request came from speech input")
 
 
@@ -306,7 +312,10 @@ def download_saved_resume(resume_id: int, user: dict = Depends(current_user),
 @app.post("/api/assistant", tags=["assistant"])
 def ask_assistant(body: AssistantIn, user: dict = Depends(current_user),
                   conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    return assistant.handle(conn, user, body.text, body.filters, body.result_ids, body.current_job_id, body.voice)
+    history = [turn.model_dump() for turn in body.history]
+    return assistant.handle(
+        conn, user, body.text, body.filters, body.result_ids, body.current_job_id, body.voice, history
+    )
 
 
 @app.get("/api/voice/config", tags=["voice"])

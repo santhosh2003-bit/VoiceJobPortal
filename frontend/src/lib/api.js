@@ -44,7 +44,7 @@ function toQuery(filters) {
   return qs ? `?${qs}` : ''
 }
 
-async function request(path, { method = 'GET', body, params } = {}) {
+async function request(path, { method = 'GET', body, params, signal } = {}) {
   let res
   try {
     res = await fetch(`${BASE}${path}${params ? toQuery(params) : ''}`, {
@@ -54,8 +54,10 @@ async function request(path, { method = 'GET', body, params } = {}) {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     })
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error
     throw new Error('Cannot reach the server. Make sure the backend is running on port 8000.')
   }
   const data = await res.json().catch(() => null)
@@ -118,7 +120,7 @@ export const api = {
     }
     return res.blob()
   },
-  assistant: (payload) => request('/assistant', { method: 'POST', body: payload }),
+  assistant: (payload, { signal } = {}) => request('/assistant', { method: 'POST', body: payload, signal }),
   voiceConfig: () => request('/voice/config'),
-  transcribe: (audio, language) => request('/voice/transcribe', { method: 'POST', body: { audio, language } }),
+  transcribe: (audio, language, { signal } = {}) => request('/voice/transcribe', { method: 'POST', body: { audio, language }, signal }),
 }

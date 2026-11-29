@@ -512,7 +512,8 @@ def _detect_section(norm: str) -> str | None:
 
 # ------------------------------------------------------------ entry point
 def handle(conn: sqlite3.Connection, user: dict, text: str, filters: dict | None,
-           result_ids: list[int] | None, current_job_id: int | None, voice: bool = False) -> dict:
+           result_ids: list[int] | None, current_job_id: int | None, voice: bool = False,
+           history: list[dict[str, str]] | None = None) -> dict:
     norm = nlp.prepare(text)
     heard = text.strip()
     current_filters = repo.clean_filters(filters)
@@ -520,12 +521,12 @@ def handle(conn: sqlite3.Connection, user: dict, text: str, filters: dict | None
     current = current_job_id if repo.job_exists(conn, current_job_id) else None
     name = (user.get("name") or "there").split()[0]
 
-    out = _route(conn, user, norm, current_filters, result_ids, current, name, voice)
+    out = _route(conn, user, norm, current_filters, result_ids, current, name, voice, history or [])
     out["heard"] = heard
     return out
 
 
-def _route(conn, user, norm, current_filters, result_ids, current, name, voice=False) -> dict:
+def _route(conn, user, norm, current_filters, result_ids, current, name, voice=False, history=None) -> dict:
     if not norm:
         return _help(name)
     if STOP_RE.search(norm):
@@ -534,6 +535,17 @@ def _route(conn, user, norm, current_filters, result_ids, current, name, voice=F
         return _resp("greeting", f"Hi {name}! Tell me what kind of job you're looking for. "
                                  "For example, say remote data analyst jobs in Hyderabad.",
                      expect_reply=True, suggestions=SUGGESTIONS["start"])
+    affirmative = re.fullmatch(r"(?:yes|yeah|yep|sure|okay|ok)(?: please)?", norm)
+    if affirmative and current:
+        previous = next(
+            (turn.get("text", "").lower() for turn in reversed(history or [])
+             if turn.get("role") == "assistant"),
+            "",
+        )
+        if "would you like to hear" in previous and all(
+            section in previous for section in ("responsibilities", "requirements", "skills")
+        ):
+            return _section(conn, user, current, "all")
 
     parsed = nlp.parse(norm, prepared=True)
     pf = parsed.filters

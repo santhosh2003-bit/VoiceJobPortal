@@ -2,7 +2,7 @@ function normalizeVoiceText(text) {
   return String(text || '').toLowerCase().replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
-function isLikelyAssistantEcho(transcript, spokenText, speechCursor) {
+function isLikelyAssistantEcho(transcript, spokenText, speechCursor, matchAnywhere = false) {
   const heard = normalizeVoiceText(transcript).split(' ').filter(Boolean)
   const spoken = String(spokenText || '')
   if (!heard.length || !spoken) return false
@@ -23,9 +23,33 @@ function isLikelyAssistantEcho(transcript, spokenText, speechCursor) {
     }
     if (!matches) continue
     const end = words[start + heard.length - 1].index + words[start + heard.length - 1].text.length
-    if (end >= earliest && end <= latest) return true
+    if ((end >= earliest && end <= latest) || (matchAnywhere && heard.length >= 3)) return true
   }
   return false
+}
+
+function classifyAssistantSpeechResult({
+  transcript,
+  spokenText,
+  speechCursor,
+  isFinal,
+  isInterruption,
+  recentSpeechText,
+  recentSpeechCursor,
+  recentSpeechEndedAt,
+  now = Date.now(),
+}) {
+  if (isLikelyAssistantEcho(transcript, spokenText, speechCursor)) return 'echo'
+  const recentSpeechAge = now - Number(recentSpeechEndedAt)
+  if (
+    recentSpeechText &&
+    recentSpeechAge >= 0 &&
+    recentSpeechAge <= 2500 &&
+    isLikelyAssistantEcho(transcript, recentSpeechText, recentSpeechCursor, true)
+  ) return 'echo'
+  if (!isFinal) return 'partial'
+  if (isInterruption) return 'interrupt'
+  return 'user'
 }
 
 const APPLICATIONS_TARGET_RE = /\b(?:applications?|application history|applied jobs?)\b/
@@ -34,8 +58,9 @@ const SAVED_RESUMES_REQUEST_RE = /^(?:read|list|tell me|show|what are|what do i 
 const PROFILE_SAVE_RE = /^(?:save|save my|save my resume|save my resume profile|save profile|save my profile|save (?:the )?(?:profile|changes|it)|save my changes)$/
 const PROFILE_DISCARD_RE = /^(?:discard|discard my|discard my profile|discard profile|discard profile changes|discard changes|discard my changes|cancel profile changes|cancel my profile changes|revert profile changes)$/
 const PROFILE_READ_RE = /^(?:please )?(?:read|show|tell me about|summarize|what is|what are)\s+(?:my\s+)?(?:resume\s+)?profile(?:\s+please)?$/
-const PROFILE_EDIT_RE = /^(?:please )?(?:(?:i (?:want|need|would like) to|i d like to) )?(?:update|change|edit|set) (?:my )?(?:resume )?profile(?: details)?(?: to .+)?$/
-const PROFILE_UPDATE_RE = /^\s*(?:please\s+)?(?:(?:i\s+(?:want|need|would like)\s+to|i['’]d like to)\s+)?(?:update|change|set|edit)\s+(?:(?:my\s+)?(?:resume\s+)?profile\s+)?(?:my\s+)?(full name|name|email(?: address)?|phone(?: number)?|mobile(?: number)?|linkedin(?: url)?|github(?: url)?|portfolio(?: url)?|skills?|experience|education|projects?|location|city|this field)(?:\s+(?:to|as)\s+(.+?))?\s*[.!?]*\s*$/i
+const PROFILE_EDIT_RE = /^(?:please )?(?:(?:(?:can|could|would) you|i (?:want|need|would like) to|i d like to) )?(?:update|change|edit|set) (?:my )?(?:resume )?profile(?: details)?(?: to .+)?$/
+const PROFILE_UPDATE_RE = /^\s*(?:please\s+)?(?:(?:(?:can|could|would)\s+you|i\s+(?:want|need|would like)\s+to|i['’]d like to)\s+)?(?:update|change|set|edit)\s+(?:(?:my\s+)?(?:resume\s+)?profile\s+)?(?:my\s+)?(full name|name|email(?: address)?|phone(?: number)?|mobile(?: number)?|linkedin(?: url)?|github(?: url)?|portfolio(?: url)?|skills?|experience|education|projects?|location|city|this field)(?:\s+(?:to|as|with|is)\s+(.+?))?\s*[.!?]*\s*$/i
+const CLEAR_FILTERS_RE = /^(?:please )?(?:(?:clear|reset|remove)(?:\s+(?:all|my|the|search|job(?:\s+search)?))*\s+filters?|(?:show|list) all (?:jobs|results)|(?:clear|reset) (?:the )?search)$/
 const JOB_SEARCH_REQUEST_RE = /\b(?:jobs?|roles?|positions?|openings?|vacancies|opportunities|internships?|careers?|employment|development|developer|engineer|analyst|designer|accountant|recruiter|devops)\b/
 const JOB_SEARCH_FILTER_RE = /\b(?:only|filter|search|sort|find|show me)\b.*\b(?:salary|pay\w*|remote|hybrid|on site|experience|years?)\b|\b(?:remote|hybrid|on site|salary|pay\w*)\b.*\b(?:jobs?|roles?|positions?|ones?)\b/
 const PROFILE_FIELD_KEYS = {
@@ -103,6 +128,14 @@ function isProfileReadRequest(text) {
   return PROFILE_READ_RE.test(normalizeVoiceText(text))
 }
 
+function isProfileEditRequest(text) {
+  return PROFILE_EDIT_RE.test(normalizeVoiceText(text))
+}
+
+function isClearFiltersRequest(text) {
+  return CLEAR_FILTERS_RE.test(normalizeVoiceText(text))
+}
+
 function parseProfileUpdateRequest(text) {
   const match = String(text || '').match(PROFILE_UPDATE_RE)
   if (!match) return null
@@ -122,7 +155,7 @@ function getProfileFieldKey(text) {
 
 function getVoicePageAction(text) {
   if (isApplicationsRequest(text)) return 'Applications'
-  if (isProfileSaveRequest(text) || isProfileDiscardRequest(text) || isProfileReadRequest(text) || PROFILE_EDIT_RE.test(normalizeVoiceText(text)) || parseProfileUpdateRequest(text)) return 'Resume'
+  if (isProfileSaveRequest(text) || isProfileDiscardRequest(text) || isProfileReadRequest(text) || isProfileEditRequest(text) || parseProfileUpdateRequest(text)) return 'Resume'
   if (isSavedResumesRequest(text) || /^(?:download|open)\b.*\b(?:saved )?resumes?\b/.test(normalizeVoiceText(text))) return 'Saved'
   return null
 }
@@ -157,11 +190,14 @@ module.exports = {
   getVoiceBackDestination,
   getVoiceDestination,
   getVoicePageAction,
+  classifyAssistantSpeechResult,
   isLikelyAssistantEcho,
   isJobSearchRequest,
   isProfileReadRequest,
   isApplicationsRequest,
+  isClearFiltersRequest,
   isProfileDiscardRequest,
+  isProfileEditRequest,
   isProfileSaveRequest,
   isSavedResumesRequest,
   getProfileFieldKey,

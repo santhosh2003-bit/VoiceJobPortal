@@ -4,7 +4,17 @@ import * as SecureStore from 'expo-secure-store'
 // EXPO_PUBLIC_API_URL to your computer's LAN URL to use a physical device.
 export const API_BASE = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000/api').replace(/\/$/, '')
 const TOKEN_KEY = 'voicehire_token'
+const SPEECH_VOICE_KEY = 'voicehire_speech_voice'
 let token = null
+
+export async function loadSpeechVoice() {
+  return SecureStore.getItemAsync(SPEECH_VOICE_KEY)
+}
+
+export async function saveSpeechVoice(identifier) {
+  if (identifier) await SecureStore.setItemAsync(SPEECH_VOICE_KEY, identifier)
+  else await SecureStore.deleteItemAsync(SPEECH_VOICE_KEY)
+}
 
 export async function loadToken() {
   token = await SecureStore.getItemAsync(TOKEN_KEY)
@@ -17,7 +27,7 @@ export async function saveToken(value) {
 }
 export function getToken() { return token }
 
-async function request(path, { method = 'GET', body, response = 'json' } = {}) {
+async function request(path, { method = 'GET', body, response = 'json', signal } = {}) {
   let result
   try {
     result = await fetch(`${API_BASE}${path}`, {
@@ -27,15 +37,17 @@ async function request(path, { method = 'GET', body, response = 'json' } = {}) {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     })
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error
     throw new Error(`Cannot connect to ${API_BASE}. Set EXPO_PUBLIC_API_URL to an address reachable by this phone.`)
   }
   if (!result.ok) {
     const data = await result.json().catch(() => null)
     const detail = data?.detail
     throw new Error(typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map((item) => item.msg).join('. ') : `Request failed (${result.status})`)
-  }
+  } 
   if (response === 'blob') return { data: await result.blob(), headers: result.headers }
   return result.json()
 }
@@ -57,7 +69,7 @@ export const api = {
     return request(`/jobs${params.size ? `?${params}` : ''}`)
   },
   job: (id) => request(`/jobs/${id}`),
-  assistant: (payload) => request('/assistant', { method: 'POST', body: payload }),
+  assistant: (payload, { signal } = {}) => request('/assistant', { method: 'POST', body: payload, signal }),
   apply: (id, resumeId = null) => request(`/jobs/${id}/apply`, { method: 'POST', ...(resumeId ? { body: { resume_id: resumeId } } : {}) }),
   applications: () => request('/applications'),
   feedback: (id, rating) => request(`/jobs/${id}/feedback`, { method: 'POST', body: { rating } }),

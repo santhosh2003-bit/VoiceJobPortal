@@ -1,22 +1,16 @@
-"""Builds the demo database from `seed_data`.
-
-Run `python -m app.seed --reset` from the backend folder to rebuild the jobs
-(posted dates are relative to today, so "posted this week" keeps working).
-"""
+"""Builds an isolated test database from the test fixture data."""
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import hashlib
 import sqlite3
 
-from .config import DEMO_USER
-from .db import connect, init_db
-from .security import hash_password
-from .seed_data import (
+from app.config import DEMO_USER
+from app.security import hash_password
+from app.textnorm import lower_words, normalize
+from tests.seed_data import (
     COMPANIES, GENERAL_BENEFITS, INTERN_BENEFITS, LEVELS, MODE_BENEFITS, POSTINGS, ROLES,
 )
-from .textnorm import lower_words, normalize
 
 
 def _half(x: float) -> float:
@@ -130,47 +124,40 @@ def seed(conn: sqlite3.Connection, reset: bool = False) -> bool:
         company_ids[key] = i
 
     today = dt.date.today()
+    job_rows = []
+    skill_rows = []
+    point_rows = []
     for n, posting in enumerate(POSTINGS, start=1):
         job = build_posting(n, posting, today)
-        conn.execute(
-            """INSERT INTO jobs (id, code, title, company_id, category, level, location, work_mode,
-                   job_type, exp_min, exp_max, salary_min, salary_max, openings, education,
-                   description, posted_at, role_text, search_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        job_rows.append(
             (
                 job["id"], job["code"], job["title"], company_ids[job["company_key"]], job["category"],
                 job["level"], job["location"], job["work_mode"], job["job_type"], job["exp_min"],
                 job["exp_max"], job["salary_min"], job["salary_max"], job["openings"], job["education"],
                 job["description"], job["posted_at"], job["role_text"], job["search_text"],
-            ),
-        )
-        conn.executemany(
-            "INSERT INTO job_skills (job_id, skill, position) VALUES (?, ?, ?)",
-            [(n, skill, pos) for pos, skill in enumerate(job["skills"])],
-        )
-        for kind, items in job["points"].items():
-            conn.executemany(
-                "INSERT INTO job_points (job_id, kind, position, text) VALUES (?, ?, ?, ?)",
-                [(n, kind, pos, text) for pos, text in enumerate(items)],
             )
+        )
+        skill_rows.extend((n, skill, pos) for pos, skill in enumerate(job["skills"]))
+        for kind, items in job["points"].items():
+            point_rows.extend((n, kind, pos, text) for pos, text in enumerate(items))
+
+    conn.executemany(
+        """INSERT INTO jobs (id, code, title, company_id, category, level, location, work_mode,
+               job_type, exp_min, exp_max, salary_min, salary_max, openings, education,
+               description, posted_at, role_text, search_text)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        job_rows,
+    )
+    conn.executemany(
+        "INSERT INTO job_skills (job_id, skill, position) VALUES (?, ?, ?)",
+        skill_rows,
+    )
+    conn.executemany(
+        "INSERT INTO job_points (job_id, kind, position, text) VALUES (?, ?, ?, ?)",
+        point_rows,
+    )
     ensure_demo_user(conn)
     conn.commit()
     return True
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed the VoiceHire demo database")
-    parser.add_argument("--reset", action="store_true", help="delete and rebuild all jobs")
-    args = parser.parse_args()
-    init_db()
-    conn = connect()
-    try:
-        wrote = seed(conn, reset=args.reset)
-        count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-    finally:
-        conn.close()
-    print(("Seeded" if wrote else "Already seeded:"), count, "jobs")
-
-
-if __name__ == "__main__":
-    main()

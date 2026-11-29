@@ -42,7 +42,7 @@ the browser's built-in speech recognition (Chrome / Edge) so it still works.
 | Frontend | React 18, Vite, Tailwind CSS, Framer Motion, lucide icons |
 | Voice in | Wispr Flow API (default when configured) or the Web Speech API |
 | Voice out | Browser speech synthesis (sentence-chunked, Indian-English voice preferred) |
-| Backend | FastAPI, SQLite (local) or PostgreSQL (Docker), PyJWT, httpx |
+| Backend | FastAPI, SQLite (local) or PostgreSQL (Docker or Neon), PyJWT, httpx |
 | Language understanding | Rule-based parser (`backend/app/nlp.py`): no API key, deterministic, unit tested |
 | Personal ranking | Per-user pairwise logistic ranker with resume-profile cold start and explicit relevance feedback |
 
@@ -64,14 +64,15 @@ cd ..
 ```
 
 Open http://127.0.0.1:8000 and sign in with **demo@voicehire.dev / Demo@123** (or create an account).
+When using the configured Neon database, this demo account and its jobs are read from Neon.
 Allow the microphone when the browser asks.
 
 ## Docker with PostgreSQL
 
 Docker Compose starts PostgreSQL and the FastAPI backend. The backend image includes pdflatex
-packages for resume compilation; local Windows development auto-detects MiKTeX. On first startup, the backend
-creates the same tables and seeds the demo companies, jobs, and demo account automatically.
-The named `postgres_data` volume keeps database contents across restarts.
+packages for resume compilation; local Windows development auto-detects MiKTeX. On first startup,
+the backend creates the tables but does not insert static demo data. The named `postgres_data`
+volume keeps database contents across restarts.
 
 ```powershell
 # From the project root
@@ -84,6 +85,25 @@ set `POSTGRES_PASSWORD`, `VOICEHIRE_SECRET`, and `COHERE_API_KEY` in the shell o
 Keep API keys out of source control.
 To stop containers while preserving data, run `docker compose down`; `docker compose down -v`
 also deletes the database volume. The original SQLite quick start remains available unchanged.
+
+## Use Neon PostgreSQL
+
+The backend uses PostgreSQL for all backend data when `DATABASE_URL` is set; otherwise it
+continues using the local SQLite database. This includes jobs, companies, accounts,
+applications, resume profiles, and feedback. The local SQLite file is left unchanged.
+
+1. Rotate the Neon database password if its connection string has been shared, then copy the
+   new connection string from Neon. Keep it private and do not commit it.
+2. Set `DATABASE_URL` to the new Neon connection string (including `sslmode=require`) in
+   `backend/.env`. Do not put credentials in `.env.example`.
+3. Start the backend. Its schema setup and job searches use Neon; it does not reseed or
+   overwrite database contents on startup.
+
+For Docker Compose, set `DATABASE_URL` in a root `.env` file; Compose uses that URL when
+provided and keeps the local PostgreSQL container as its default otherwise.
+
+When `DATABASE_URL` is unset, the existing SQLite database remains the fallback. Static sample
+data is retained only as an isolated backend test fixture, not as an application data source.
 
 ## React Native mobile app
 
@@ -172,7 +192,8 @@ POST /api/assistant {text, filters on screen, result order, open job}
 - The key never reaches the browser.
 - Recording stops by itself about 1.3 s after you stop talking. You can also tap the orb to stop.
 - In the assistant's settings (gear icon) you can switch between Wispr Flow and browser recognition,
-  choose the language accent, voice and reading speed, and turn hands-free mode on or off.
+  choose the language accent, select and preview an installed English voice, adjust the professional
+  speaking pace, and turn hands-free mode on or off. Available voices depend on the browser and device.
 - Because Wispr Flow does the speech-to-text, voice input also works in browsers without the Web Speech
   API (for example Firefox).
 
@@ -244,11 +265,9 @@ local runs save files under `backend/data/resumes`.
 
 ```powershell
 cd backend
-python -m pytest -q                       # 47 tests: parser, API flows, Wispr Flow (mocked)
+python -m pytest -q
 postman collection run ..\postman\VoiceHire.postman_collection.json   # needs the server running
 ```
-
-Reset the demo data (job dates are relative to today): `python -m app.seed --reset`
 
 ## Project layout
 
@@ -259,7 +278,6 @@ backend/app/
   nlp.py          sentence -> filters (cities, skills, salary, experience, ...)
   stt.py          Wispr Flow client
   jobs.py         SQL search, job detail, applications
-  seed_data.py    demo companies and job templates (all fictional)
 frontend/src/
   hooks/useVoiceAssistant.js   listen -> transcribe -> ask -> speak loop
   lib/recorder.js              AudioWorklet recorder, silence detection, WAV encoder

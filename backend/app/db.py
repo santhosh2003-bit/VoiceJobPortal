@@ -124,7 +124,9 @@ class PostgresConnection:
         sql = sql.replace("j.location COLLATE NOCASE IN", "LOWER(j.location) IN")
         sql = sql.replace("s.skill = ? COLLATE NOCASE", "LOWER(s.skill) = LOWER(?)")
         sql = sql.replace("c.name = ? COLLATE NOCASE", "LOWER(c.name) = LOWER(?)")
-        sql = sql.replace("INSERT OR IGNORE INTO", "INSERT INTO").replace(") VALUES (?, ?)", ") VALUES (?, ?) ON CONFLICT DO NOTHING")
+        if sql.lstrip().upper().startswith("INSERT OR IGNORE INTO"):
+            sql = sql.replace("INSERT OR IGNORE INTO", "INSERT INTO", 1)
+            sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
         return sql.replace("?", "%s").replace(" COLLATE NOCASE", "")
 
     def execute(self, sql: str, params: Any = ()):
@@ -134,7 +136,9 @@ class PostgresConnection:
 
     def executemany(self, sql: str, params: Any):
         cur = self.raw.cursor()
-        cur.executemany(self._sql(sql), params)
+        from psycopg2.extras import execute_batch
+
+        execute_batch(cur, self._sql(sql), params, page_size=100)
         return cur
 
     def executescript(self, sql: str) -> None:

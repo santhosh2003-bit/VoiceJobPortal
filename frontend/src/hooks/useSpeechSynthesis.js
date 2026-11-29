@@ -42,21 +42,28 @@ function chunk(text, max = 170) {
 function score(voice) {
   const lang = (voice.lang || '').toLowerCase()
   let s = lang === 'en-in' ? 40 : lang.startsWith('en-gb') || lang.startsWith('en-us') ? 20 : 10
-  if (/natural|neural|online/i.test(voice.name)) s += 30
+  if (/natural|neural|online|premium|enhanced/i.test(voice.name)) s += 45
   if (/google/i.test(voice.name)) s += 15
+  if (voice.default) s += 5
   return s
 }
 
 export function useSpeechSynthesis({ pulseRef } = {}) {
   const [voices, setVoices] = useState([])
   const [voiceURI, setVoiceURI] = useState(() => storeGet('voicehire_voice') || '')
-  const [rate, setRate] = useState(() => Number(storeGet('voicehire_rate')) || 1)
+  const [rate, setRate] = useState(() => Number(storeGet('voicehire_rate')) || 0.95)
   const runRef = useRef(0)
 
   useEffect(() => {
     if (!ttsSupported) return undefined
     const synth = window.speechSynthesis
-    const load = () => setVoices(synth.getVoices().filter((v) => /^en/i.test(v.lang)))
+    const load = () =>
+      setVoices(
+        synth
+          .getVoices()
+          .filter((v) => /^en/i.test(v.lang))
+          .sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name)),
+      )
     load()
     synth.addEventListener?.('voiceschanged', load)
     return () => {
@@ -66,9 +73,10 @@ export function useSpeechSynthesis({ pulseRef } = {}) {
   }, [])
 
   const voice = useMemo(
-    () => voices.find((v) => v.voiceURI === voiceURI) || [...voices].sort((a, b) => score(b) - score(a))[0] || null,
+    () => voices.find((v) => v.voiceURI === voiceURI) || voices[0] || null,
     [voices, voiceURI],
   )
+  const selectedVoiceURI = voices.some((v) => v.voiceURI === voiceURI) ? voiceURI : ''
 
   const cancel = useCallback(() => {
     runRef.current += 1
@@ -122,6 +130,27 @@ export function useSpeechSynthesis({ pulseRef } = {}) {
     setRate(r)
     storeSet('voicehire_rate', String(r))
   }, [])
+  const preview = useCallback(
+    () =>
+      speak([
+        {
+          section: null,
+          text: 'Hello, and welcome to VoiceHire. I can help you find relevant roles, compare opportunities, and manage your applications. Tell me the position, location, or skills you have in mind.',
+        },
+      ]),
+    [speak],
+  )
 
-  return { supported: ttsSupported, voices, voice, chooseVoice, rate, chooseRate, speak, cancel }
+  return {
+    supported: ttsSupported,
+    voices,
+    voice,
+    selectedVoiceURI,
+    chooseVoice,
+    rate,
+    chooseRate,
+    speak,
+    preview,
+    cancel,
+  }
 }

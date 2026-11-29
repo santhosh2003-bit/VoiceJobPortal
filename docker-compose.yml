@@ -19,7 +19,7 @@ services:
     build:
       context: ./backend
     environment:
-      DATABASE_URL: postgresql://voicehire:${POSTGRES_PASSWORD:-voicehire_local}@db:5432/voicehire
+      DATABASE_URL: ${DATABASE_URL:-postgresql://voicehire:${POSTGRES_PASSWORD:-voicehire_local}@db:5432/voicehire}
       VOICEHIRE_SECRET: ${VOICEHIRE_SECRET:-local-docker-change-this-secret}
       VOICEHIRE_CORS_ORIGINS: ${VOICEHIRE_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       WISPR_API_KEY: ${WISPR_API_KEY:-}

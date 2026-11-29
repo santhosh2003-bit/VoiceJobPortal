@@ -1,8 +1,7 @@
-"""Demo data: fictional companies, role templates and the postings built from them.
+"""Test fixture data: fictional companies, role templates and postings.
 
-All company names are invented for the demo. `seed.py` combines a role
-template with a company, city, level and work mode to produce a full posting
-(title, salary, experience, description, responsibilities, requirements ...).
+This dataset is used only by the isolated backend tests. Runtime job data is
+read from the configured database.
 """
 from __future__ import annotations
 

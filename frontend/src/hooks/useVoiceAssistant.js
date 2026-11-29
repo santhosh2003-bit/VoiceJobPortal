@@ -3,6 +3,7 @@ import { api, storeGet, storeSet } from '../lib/api'
 import { startRecording } from '../lib/recorder'
 import { useMicLevel } from './useMicLevel'
 import { useSpeechSynthesis } from './useSpeechSynthesis'
+import { createVoiceTurnGate, VOICE_STATE } from '../lib/voiceSession'
 
 const Recognition = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null
 export const browserSttSupported = Boolean(Recognition)
@@ -37,6 +38,7 @@ export const START_SUGGESTIONS = [
 export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeCommand, onJobFeedback }) {
   const [open, setOpen] = useState(false)
   const [status, setStatusState] = useState('idle')
+  const [voiceState, setVoiceStateState] = useState(VOICE_STATE.IDLE)
   const [busy, setBusy] = useState('searching')
   const [interim, setInterim] = useState('')
   const [messages, setMessages] = useState([])
@@ -57,10 +59,15 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
   const tts = useSpeechSynthesis({ pulseRef })
 
   const statusRef = useRef('idle')
+  const turnsRef = useRef(createVoiceTurnGate())
+  const requestControllerRef = useRef(null)
+  const transcribeControllerRef = useRef(null)
   const recRef = useRef(null) // browser SpeechRecognition session
   const captureRef = useRef(null) // Wispr Flow recording session
   const listenRef = useRef(null)
   const idRef = useRef(0)
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
   const callbacks = useRef({})
   callbacks.current = { getContext, onResponse, onSegment, onResumeCommand, onJobFeedback }
   const settings = useRef({})
@@ -76,7 +83,23 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     statusRef.current = s
     setStatusState(s)
   }, [])
-  const push = useCallback((m) => setMessages((list) => [...list.slice(-40), { id: ++idRef.current, at: Date.now(), ...m }]), [])
+  const setVoiceState = useCallback((state) => {
+    setVoiceStateState(state)
+    const legacy = {
+      [VOICE_STATE.IDLE]: 'idle',
+      [VOICE_STATE.LISTENING]: 'listening',
+      [VOICE_STATE.PROCESSING]: 'thinking',
+      [VOICE_STATE.SPEAKING]: 'speaking',
+      [VOICE_STATE.INTERRUPTED]: 'listening',
+      [VOICE_STATE.ERROR]: 'idle',
+    }[state]
+    if (legacy) setStatus(legacy)
+  }, [setStatus])
+  const push = useCallback((m) => {
+    const message = { id: ++idRef.current, at: Date.now(), ...m }
+    messagesRef.current = [...messagesRef.current.slice(-39), message]
+    setMessages((list) => [...list.slice(-39), message])
+  }, [])
 
   /** Stop any microphone session without processing what was recorded. */
   const cancelCapture = useCallback(() => {
@@ -97,6 +120,13 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     async (text, { fromVoice = false, silent = false, via = null } = {}) => {
       const clean = (text || '').trim()
       if (!clean) return
+      transcribeControllerRef.current?.abort()
+      transcribeControllerRef.current = null
+      requestControllerRef.current?.abort()
+      const controller = new AbortController()
+      requestControllerRef.current = controller
+      const turn = turnsRef.current.begin()
+      const isCurrentTurn = () => turnsRef.current.isCurrent(turn) && !controller.signal.aborted
       tts.cancel()
       setOpen(true)
       setError('')
@@ -104,7 +134,7 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
       setInterim('')
       if (!silent) push({ role: 'user', text: clean, voice: fromVoice, via })
       setBusy('searching')
-      setStatus('thinking')
+      setVoiceState(VOICE_STATE.PROCESSING)
 
       const ctx = callbacks.current.getContext() || {}
       const yes = /^(yes|yeah|yep|sure|okay|ok|do it|create (my )?(resume|cv)|generate (my )?(resume|cv))\b/i.test(clean)
@@ -115,15 +145,19 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
         try {
           reply = await callbacks.current.onResumeCommand(ctx.resume_offer_job_id, useSaved ? 'saved' : yes ? 'generate' : 'skip')
         } catch (e) {
+          if (!isCurrentTurn()) return
           reply = e.message || 'I could not finish that application.'
         }
+        if (!isCurrentTurn()) return
         push({ role: 'bot', text: reply })
         if (settings.current.voiceReplies && tts.supported) {
-          setStatus('speaking')
+          setVoiceState(VOICE_STATE.SPEAKING)
           await tts.speak([{ section: null, text: reply }], { onSegment: (s) => callbacks.current.onSegment?.(s) })
+          if (!isCurrentTurn()) return
           callbacks.current.onSegment?.(null)
         }
-        setStatus('idle')
+        requestControllerRef.current = null
+        setVoiceState(VOICE_STATE.IDLE)
         return
       }
 
@@ -134,26 +168,40 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
         try {
           reply = await callbacks.current.onJobFeedback(ctx.current_job_id, positiveFeedback ? 1 : -1)
         } catch (e) {
+          if (!isCurrentTurn()) return
           reply = e.message || 'I could not save that job feedback.'
         }
+        if (!isCurrentTurn()) return
         push({ role: 'bot', text: reply })
         if (settings.current.voiceReplies && tts.supported) {
-          setStatus('speaking')
+          setVoiceState(VOICE_STATE.SPEAKING)
           await tts.speak([{ section: null, text: reply }], { onSegment: (s) => callbacks.current.onSegment?.(s) })
+          if (!isCurrentTurn()) return
           callbacks.current.onSegment?.(null)
         }
-        setStatus('idle')
+        requestControllerRef.current = null
+        setVoiceState(VOICE_STATE.IDLE)
         return
       }
 
       let res
       try {
-        res = await api.assistant({ text: clean, ...ctx, voice: fromVoice })
+        setVoiceState(VOICE_STATE.PROCESSING)
+        const history = messagesRef.current.slice(-12).map((message) => ({
+          role: message.role === 'bot' ? 'assistant' : 'user',
+          text: message.text,
+        }))
+        res = await api.assistant({ text: clean, ...ctx, history, voice: fromVoice }, { signal: controller.signal })
       } catch (e) {
-        setStatus('idle')
+        if (!isCurrentTurn()) return
+        requestControllerRef.current = null
+        setVoiceState(e?.name === 'AbortError' ? VOICE_STATE.IDLE : VOICE_STATE.ERROR)
+        if (e?.name === 'AbortError') return
         setError(e.message)
         return
       }
+      if (!isCurrentTurn()) return
+      requestControllerRef.current = null
       callbacks.current.onResponse?.(res)
       push({
         role: 'bot', text: res.reply, intent: res.intent, filters: res.filters, detected: res.detected,
@@ -161,20 +209,22 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
       })
       if (res.suggestions?.length) setSuggestions(res.suggestions)
       if (res.intent === 'stop') {
-        setStatus('idle')
+        setVoiceState(VOICE_STATE.IDLE)
         return
       }
 
       let finished = true
       if (settings.current.voiceReplies && tts.supported) {
-        setStatus('speaking')
+        setVoiceState(VOICE_STATE.SPEAKING)
         finished = await tts.speak(res.segments, { onSegment: (s) => callbacks.current.onSegment?.(s) })
+        if (!isCurrentTurn()) return
         callbacks.current.onSegment?.(null)
       }
-      if (statusRef.current === 'speaking' || statusRef.current === 'thinking') setStatus('idle')
+      if (statusRef.current === 'speaking' || statusRef.current === 'thinking') setVoiceState(VOICE_STATE.IDLE)
       if (finished && fromVoice && res.expect_reply && settings.current.handsFree) listenRef.current?.()
+      if (isCurrentTurn()) requestControllerRef.current = null
     },
-    [push, setStatus, tts],
+    [push, setStatus, setVoiceState, tts],
   )
 
   // ---------------------------------------------------------------- Wispr Flow
@@ -188,33 +238,39 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
       captureRef.current = null
       const { wavBase64, hadSpeech } = session.rec.stop()
       if (!hadSpeech) {
-        setStatus('idle')
+        setVoiceState(VOICE_STATE.IDLE)
         setHint(NOTHING_HEARD)
         return
       }
       setBusy('transcribing')
-      setStatus('thinking')
+      setVoiceState(VOICE_STATE.PROCESSING)
+      const controller = new AbortController()
+      transcribeControllerRef.current = controller
       try {
-        const result = await api.transcribe(wavBase64, settings.current.lang)
+        const result = await api.transcribe(wavBase64, settings.current.lang, { signal: controller.signal })
+        if (transcribeControllerRef.current !== controller || controller.signal.aborted) return
+        transcribeControllerRef.current = null
         if (!result.text) {
-          setStatus('idle')
+          setVoiceState(VOICE_STATE.IDLE)
           setHint("I couldn't make out any words. Please try again.")
           return
         }
         setInterim(result.text)
         ask(result.text, { fromVoice: true, via: 'Wispr Flow' })
       } catch (e) {
-        setStatus('idle')
+        if (controller.signal.aborted) return
+        transcribeControllerRef.current = null
+        setVoiceState(VOICE_STATE.ERROR)
         setError(`${e.message} You can switch to the browser engine in voice settings.`)
       }
     },
-    [ask, setStatus],
+    [ask, setVoiceState],
   )
 
   const listenWispr = useCallback(async () => {
     const session = { rec: null, pending: false }
     captureRef.current = session
-    setStatus('listening')
+    setVoiceState(VOICE_STATE.LISTENING)
     try {
       session.rec = await startRecording({
         levelRef,
@@ -224,7 +280,7 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     } catch (e) {
       if (captureRef.current === session) {
         captureRef.current = null
-        setStatus('idle')
+        setVoiceState(VOICE_STATE.ERROR)
         setError(e?.name === 'NotAllowedError' ? BLOCKED : 'Could not start the microphone. Please try again.')
       }
       return
@@ -234,12 +290,13 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
       return
     }
     if (session.pending) finishWispr(session)
-  }, [finishWispr, setStatus])
+  }, [finishWispr, setVoiceState])
 
   // ---------------------------------------------------------------- browser engine
   const listenBrowser = useCallback(() => {
     if (!Recognition) {
       setError('Voice input in this browser needs Wispr Flow on the server, or Google Chrome / Microsoft Edge. You can type your question below.')
+      setVoiceState(VOICE_STATE.ERROR)
       return
     }
     const rec = new Recognition()
@@ -248,11 +305,10 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     rec.continuous = false
     rec.maxAlternatives = 1
     let finalText = ''
-    let lastInterim = ''
 
     rec.onstart = () => {
       if (recRef.current !== rec) return
-      setStatus('listening')
+      setVoiceState(VOICE_STATE.LISTENING)
       mic.start()
     }
     rec.onresult = (e) => {
@@ -262,21 +318,23 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
         if (r.isFinal) finalText += `${r[0].transcript} `
         else partial += r[0].transcript
       }
-      lastInterim = partial
       setInterim(`${finalText}${partial}`.trim())
     }
     rec.onerror = (e) => {
       if (e.error === 'no-speech') setHint(NOTHING_HEARD)
-      else if (ERRORS[e.error]) setError(ERRORS[e.error])
+      else if (ERRORS[e.error]) {
+        setError(ERRORS[e.error])
+        setVoiceState(VOICE_STATE.ERROR)
+      }
     }
     rec.onend = () => {
       if (recRef.current !== rec) return // replaced by a newer session
       recRef.current = null
       mic.stop()
-      const heard = (finalText || lastInterim).trim()
+      const heard = finalText.trim()
       if (heard) ask(heard, { fromVoice: true, via: 'Browser' })
       else {
-        if (statusRef.current === 'listening') setStatus('idle')
+        if (statusRef.current === 'listening') setVoiceState(VOICE_STATE.IDLE)
         setInterim('')
       }
     }
@@ -284,15 +342,21 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     recRef.current = rec
     try {
       rec.start()
-      setStatus('listening')
+      setVoiceState(VOICE_STATE.LISTENING)
     } catch {
       recRef.current = null
-      setStatus('idle')
+      setVoiceState(VOICE_STATE.IDLE)
       setError('Could not start the microphone. Please try again.')
     }
-  }, [ask, mic, setStatus])
+  }, [ask, mic, setVoiceState])
 
   const listen = useCallback(() => {
+    if (statusRef.current === 'speaking') setVoiceState(VOICE_STATE.INTERRUPTED)
+    turnsRef.current.invalidate()
+    transcribeControllerRef.current?.abort()
+    transcribeControllerRef.current = null
+    requestControllerRef.current?.abort()
+    requestControllerRef.current = null
     setOpen(true)
     tts.cancel()
     cancelCapture()
@@ -301,7 +365,7 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
     setInterim('')
     if (settings.current.engine === 'wispr') listenWispr()
     else listenBrowser()
-  }, [cancelCapture, listenBrowser, listenWispr, tts])
+  }, [cancelCapture, listenBrowser, listenWispr, setVoiceState, tts])
   listenRef.current = listen
 
   /** Orb button: start talking / finish talking / interrupt the bot and talk. */
@@ -317,12 +381,17 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
   }, [finishWispr, listen])
 
   const stopAll = useCallback(() => {
+    turnsRef.current.invalidate()
+    transcribeControllerRef.current?.abort()
+    transcribeControllerRef.current = null
+    requestControllerRef.current?.abort()
+    requestControllerRef.current = null
     cancelCapture()
     tts.cancel()
     setInterim('')
     callbacks.current.onSegment?.(null)
-    setStatus('idle')
-  }, [cancelCapture, setStatus, tts])
+    setVoiceState(VOICE_STATE.IDLE)
+  }, [cancelCapture, setVoiceState, tts])
 
   const close = useCallback(() => {
     stopAll()
@@ -330,6 +399,9 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
   }, [stopAll])
 
   useEffect(() => () => {
+    turnsRef.current.invalidate()
+    transcribeControllerRef.current?.abort()
+    requestControllerRef.current?.abort()
     try {
       recRef.current?.abort()
     } catch {
@@ -357,7 +429,7 @@ export function useVoiceAssistant({ getContext, onResponse, onSegment, onResumeC
   }
 
   return {
-    open, setOpen, close, status, busy, interim, messages, error, hint, suggestions,
+    open, setOpen, close, status, voiceState, busy, interim, messages, error, hint, suggestions,
     listen, toggle, ask, stopAll, levelRef, pulseRef, tts,
     engine, enginePref, setEngine, wisprAvailable, browserSttSupported,
     handsFree, setHandsFree, voiceReplies, setVoiceReplies, lang, setLang,
