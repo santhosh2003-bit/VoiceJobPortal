@@ -46,7 +46,7 @@ WISPR_TIMEOUT_SECS = float(os.environ.get("WISPR_TIMEOUT_SECS", "30"))
 
 # Resume generation (Cohere + local MiKTeX/pdflatex compiler).
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
-COHERE_MODEL = os.environ.get("COHERE_MODEL", "command-a-plus-05-2026").strip()
+COHERE_MODEL = os.environ.get("COHERE_MODEL", "command-a-03-2025").strip()
 PDFLATEX_PATH = os.environ.get("PDFLATEX_PATH", "").strip()
 RESUME_DIR = Path(os.environ.get("VOICEHIRE_RESUME_DIR", DATA_DIR / "resumes"))
 

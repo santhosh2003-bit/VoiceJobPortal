@@ -2,29 +2,159 @@ function normalizeVoiceText(text) {
   return String(text || '').toLowerCase().replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
+const ECHO_NUMBER_WORDS = {
+  '0': 'zero', '1': 'one', '2': 'two', '3': 'three', '4': 'four',
+  '5': 'five', '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine',
+  '10': 'ten', '11': 'eleven', '12': 'twelve', '13': 'thirteen', '14': 'fourteen',
+  '15': 'fifteen', '16': 'sixteen', '17': 'seventeen', '18': 'eighteen', '19': 'nineteen',
+  '20': 'twenty', '1st': 'first', '2nd': 'second', '3rd': 'third', '4th': 'fourth', '5th': 'fifth',
+}
+
+const ECHO_CONTRACTIONS = {
+  im: ['i', 'am'],
+  youre: ['you', 'are'],
+  weve: ['we', 'have'],
+  ive: ['i', 'have'],
+  cant: ['can', 'not'],
+  dont: ['do', 'not'],
+  didnt: ['did', 'not'],
+  doesnt: ['does', 'not'],
+  wont: ['will', 'not'],
+  its: ['it', 'is'],
+  thats: ['that', 'is'],
+  heres: ['here', 'is'],
+  lets: ['let', 'us'],
+  whats: ['what', 'is'],
+}
+
+const ECHO_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'to', 'of', 'in', 'on', 'for', 'is', 'are', 'i', 'you', 'your', 'my', 'me', 'it', 'this', 'that',
+])
+
+function canonicalizeEchoWords(words) {
+  const expanded = []
+  for (const raw of words) {
+    const word = String(raw || '').toLowerCase()
+    if (!word) continue
+    if (ECHO_CONTRACTIONS[word]) {
+      expanded.push(...ECHO_CONTRACTIONS[word])
+    } else if (ECHO_NUMBER_WORDS[word]) {
+      expanded.push(ECHO_NUMBER_WORDS[word])
+    } else {
+      expanded.push(word)
+    }
+  }
+  return expanded
+}
+
+function editDistanceAtMostOne(a, b) {
+  if (a === b) return true
+  if (Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  let j = 0
+  let edits = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1
+      j += 1
+    } else {
+      edits += 1
+      if (edits > 1) return false
+      if (a.length > b.length) i += 1
+      else if (b.length > a.length) j += 1
+      else {
+        i += 1
+        j += 1
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits += 1
+  return edits <= 1
+}
+
+function echoWordsMatch(a, b) {
+  if (a === b) return true
+  if (a.length >= 4 && b.length >= 4) {
+    if ((a.startsWith(b) || b.startsWith(a)) && Math.abs(a.length - b.length) <= 2) return true
+    if (editDistanceAtMostOne(a, b)) return true
+  }
+  return false
+}
+
+function tokenizeSpokenForEcho(spokenText) {
+  const tokens = []
+  const pattern = /[\w']+/g
+  let match
+  while ((match = pattern.exec(String(spokenText || ''))) !== null) {
+    const clean = match[0].replace(/'/g, '').toLowerCase()
+    const expanded = canonicalizeEchoWords([clean])
+    for (const part of expanded) {
+      tokens.push({ text: part, index: match.index, end: match.index + match[0].length })
+    }
+  }
+  return tokens
+}
+
 function isLikelyAssistantEcho(transcript, spokenText, speechCursor, matchAnywhere = false) {
-  const heard = normalizeVoiceText(transcript).split(' ').filter(Boolean)
+  const rawHeard = String(transcript || '').replace(/'/g, '').toLowerCase().match(/[\w]+/g) || []
+  const heard = canonicalizeEchoWords(rawHeard)
   const spoken = String(spokenText || '')
   if (!heard.length || !spoken) return false
-  const words = []
-  const pattern = /[\w]+/g
-  let match
-  while ((match = pattern.exec(spoken)) !== null) words.push({ text: match[0].toLowerCase(), index: match.index })
+  const words = tokenizeSpokenForEcho(spoken)
+  if (!words.length) return false
   const cursor = Math.max(0, Math.min(spoken.length, Number(speechCursor) || 0))
   const earliest = cursor - 120
   const latest = cursor + 30
-  for (let start = 0; start <= words.length - heard.length; start += 1) {
-    let matches = true
-    for (let offset = 0; offset < heard.length; offset += 1) {
-      if (words[start + offset].text !== heard[offset]) {
-        matches = false
-        break
+  const heardJoined = heard.join('')
+
+  // Check contiguous exact/fuzzy spans and compound joins (e.g. "voice hire" == "voicehire")
+  for (let start = 0; start < words.length; start += 1) {
+    const first = words[start]
+    if (start + heard.length <= words.length) {
+      let fuzzyMatches = 0
+      for (let offset = 0; offset < heard.length; offset += 1) {
+        if (echoWordsMatch(words[start + offset].text, heard[offset])) {
+          fuzzyMatches += 1
+        }
+      }
+      const end = words[start + heard.length - 1].end
+      const inWindow = end >= earliest && first.index <= latest
+      const allowedMismatches = heard.length >= 4 ? 1 : 0
+      if (fuzzyMatches >= heard.length - allowedMismatches && (inWindow || (matchAnywhere && heard.length >= 3))) {
+        return true
       }
     }
-    if (!matches) continue
-    const end = words[start + heard.length - 1].index + words[start + heard.length - 1].text.length
-    if ((end >= earliest && end <= latest) || (matchAnywhere && heard.length >= 3)) return true
+
+    if (heard.length >= 2 && heardJoined.length >= 6) {
+      let joined = ''
+      let end = first.end
+      for (let span = start; span < Math.min(words.length, start + heard.length + 2); span += 1) {
+        joined += words[span].text
+        end = words[span].end
+        if (joined === heardJoined) {
+          const inWindow = end >= earliest && first.index <= latest
+          if (inWindow || (matchAnywhere && heard.length >= 2)) return true
+        }
+        if (joined.length >= heardJoined.length) break
+      }
+    }
   }
+
+  // Fallback for ASR-mangled TTS echo of 3+ words when matchAnywhere is enabled
+  if (matchAnywhere && heard.length >= 3) {
+    let matchedCount = 0
+    let matchedContentCount = 0
+    for (const h of heard) {
+      if (words.some((w) => echoWordsMatch(w.text, h))) {
+        matchedCount += 1
+        if (!ECHO_STOPWORDS.has(h) && h.length >= 3) matchedContentCount += 1
+      }
+    }
+    if (matchedCount / heard.length >= 0.7 && matchedContentCount >= 2) {
+      return true
+    }
+  }
+
   return false
 }
 
@@ -39,7 +169,10 @@ function classifyAssistantSpeechResult({
   recentSpeechEndedAt,
   now = Date.now(),
 }) {
-  if (isLikelyAssistantEcho(transcript, spokenText, speechCursor)) return 'echo'
+  const hasActiveSpeech = Boolean(spokenText)
+  if (hasActiveSpeech && isLikelyAssistantEcho(transcript, spokenText, speechCursor, isInterruption ? false : true)) {
+    return 'echo'
+  }
   const recentSpeechAge = now - Number(recentSpeechEndedAt)
   if (
     recentSpeechText &&
@@ -47,9 +180,23 @@ function classifyAssistantSpeechResult({
     recentSpeechAge <= 2500 &&
     isLikelyAssistantEcho(transcript, recentSpeechText, recentSpeechCursor, true)
   ) return 'echo'
+  if (isInterruption && !isFinal) return 'interrupt'
   if (!isFinal) return 'partial'
   if (isInterruption) return 'interrupt'
   return 'user'
+}
+
+function shouldInterruptAssistantSpeech({
+  transcript,
+  resultType,
+  isFinal,
+  isInterruption,
+}) {
+  if (resultType === 'echo') return false
+  if (isInterruption) return true
+  if (isFinal) return true
+  const words = normalizeVoiceText(transcript).split(' ').filter(Boolean)
+  return words.length >= 2
 }
 
 const APPLICATIONS_TARGET_RE = /\b(?:applications?|application history|applied jobs?)\b/
@@ -191,6 +338,7 @@ module.exports = {
   getVoiceDestination,
   getVoicePageAction,
   classifyAssistantSpeechResult,
+  shouldInterruptAssistantSpeech,
   isLikelyAssistantEcho,
   isJobSearchRequest,
   isProfileReadRequest,

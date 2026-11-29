@@ -11,7 +11,8 @@ import * as Sharing from 'expo-sharing'
 import { api, getToken, loadSpeechVoice, loadToken, saveSpeechVoice, saveToken } from './api'
 import { colors, styles } from './theme'
 import { createVoiceCommandDeduper, createVoiceTurnGate, VOICE_STATE } from './voiceState'
-import { classifyAssistantSpeechResult, getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isClearFiltersRequest, isJobSearchRequest, isProfileDiscardRequest, isProfileEditRequest, isProfileReadRequest, isProfileSaveRequest, isSavedResumesRequest, normalizeVoiceText, parseApplicationsVoiceCommand, parseProfileUpdateRequest } from './voiceCommands'
+import { classifyAssistantSpeechResult, getProfileFieldKey, getVoiceBackDestination, getVoiceDestination, getVoicePageAction, isClearFiltersRequest, isJobSearchRequest, isProfileDiscardRequest, isProfileEditRequest, isProfileReadRequest, isProfileSaveRequest, isSavedResumesRequest, normalizeVoiceText, parseApplicationsVoiceCommand, parseProfileUpdateRequest, shouldInterruptAssistantSpeech } from './voiceCommands'
+import { activateVoiceAudioSession, deactivateVoiceAudioSession } from './voiceAudioSession'
 
 const AuthContext = createContext(null)
 const VoiceAssistantContext = createContext(null)
@@ -50,6 +51,8 @@ async function getHandsFreeRecognitionOptions() {
       lang: language,
       continuous: true,
       requiresOnDeviceRecognition: true,
+      androidVoiceProcessingEnabled: true,
+      volumeChangeEventOptions: { enabled: true, intervalMillis: 120 },
       ...(androidService ? { androidRecognitionServicePackage: androidService } : {}),
     }
   }
@@ -134,9 +137,13 @@ function registerPageCommandHandler(voiceAssistant, handler) {
   const pending = voiceAssistant.pendingPageCommand
   if (pending) {
     voiceAssistant.pendingPageCommand = null
-    Promise.resolve(handler(pending)).then((handled) => {
+    const pendingText = typeof pending === 'string' ? pending : pending.text
+    const isCurrent = typeof pending === 'string' ? () => true : pending.isCurrent
+    Promise.resolve(handler(pendingText, isCurrent)).then((handled) => {
+      if (isCurrent && !isCurrent()) return
       if (handled === false) voiceAssistant.speakResponse?.('I opened that page, but didn’t recognize the action. Ask what you can do on this page for examples.')
     }).catch((error) => {
+      if (isCurrent && !isCurrent()) return
       voiceAssistant.speakResponse?.(`I could not complete that action. ${error.message || ''}`)
     })
   }
@@ -385,18 +392,21 @@ function HomeScreen() {
     const say = String(text || '').trim()
     if (!say || !isCurrent()) return
     if (voiceAssistant?.speakResponse) {
-      voiceAssistant.speakResponse(say)
+      voiceAssistant.speakResponse(say, { isCurrent })
       return
     }
     voiceAssistant?.setVoiceState?.(VOICE_STATE.SPEAKING)
-    Speech.speak(say, {
-      language: 'en-IN',
-      voice: voiceAssistant?.selectedVoiceIdentifier || undefined,
-      rate: 0.96,
-      onDone: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.IDLE) },
-      onStopped: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.IDLE) },
-      onError: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.ERROR) },
-    })
+    Speech.stop().then(() => {
+      if (!isCurrent()) return
+      Speech.speak(say, {
+        language: 'en-IN',
+        voice: voiceAssistant?.selectedVoiceIdentifier || undefined,
+        rate: 0.96,
+        onDone: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.IDLE) },
+        onStopped: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.IDLE) },
+        onError: () => { if (isCurrent()) voiceAssistant?.setVoiceState?.(VOICE_STATE.ERROR) },
+      })
+    }).catch(() => {})
   }
   async function applyAction(action, resumeId = null, isCurrent = () => true) {
     const job = offerRef.current
@@ -470,11 +480,11 @@ function HomeScreen() {
       const reply = res.reply || res.segments?.map((part) => part.text).filter(Boolean).join(' ')
       setTranscript(reply || 'Done.')
       setLiveTranscript('')
-      await speak(reply)
+      await speak(reply, isCurrentTurn)
     } catch (e) {
       if (!isCurrentTurn() || e?.name === 'AbortError') return
       setError(e.message)
-      await speak(e.message)
+      await speak(e.message, isCurrentTurn)
     } finally {
       if (isCurrentTurn()) {
         assistantRequestRef.current = null
@@ -491,11 +501,12 @@ function HomeScreen() {
     setBusy(false)
   }, [])
   const homeVoiceHandlerRef = React.useRef(null)
-  homeVoiceHandlerRef.current = async (text) => {
+  homeVoiceHandlerRef.current = async (text, isCurrent = () => true) => {
     if (isClearFiltersRequest(text)) {
       setQuery('')
       const cleared = await loadJobs({})
-      await speak(cleared ? 'I cleared the job search filters. Showing all available jobs.' : 'I could not clear the filters. Please check the error on screen and try again.')
+      if (!isCurrent()) return true
+      await speak(cleared ? 'I cleared the job search filters. Showing all available jobs.' : 'I could not clear the filters. Please check the error on screen and try again.', isCurrent)
       return true
     }
     const isBack = /^(?:please\s+)?(?:go\s+)?back(?:\s+please)?$/i.test(text.trim())
@@ -505,17 +516,17 @@ function HomeScreen() {
         setResumeChoiceOpen(false)
         setOffer(null)
         offerRef.current = null
-        await speak('Okay, cancelled.')
+        await speak('Okay, cancelled.', isCurrent)
         return true
       }
       if (selectedRef.current) {
         setSelected(null)
         selectedRef.current = null
-        await speak('Closed the job details.')
+        await speak('Closed the job details.', isCurrent)
         return true
       }
       if (isBack) return false
-      await speak('There is nothing open to close.')
+      await speak('There is nothing open to close.', isCurrent)
       return true
     }
     return sendAssistantRef.current(text)
@@ -523,7 +534,7 @@ function HomeScreen() {
   useEffect(() => {
     if (!voiceAssistant) return undefined
     voiceAssistant.cancelAssistantRequest = cancelAssistantRequest
-    const handler = (text) => homeVoiceHandlerRef.current(text)
+    const handler = (text, isCurrent) => homeVoiceHandlerRef.current(text, isCurrent)
     const transcriptHandler = (text) => setLiveTranscript(text)
     voiceAssistant.homeCommandHandler = handler
     voiceAssistant.homeTranscriptHandler = transcriptHandler
@@ -544,12 +555,14 @@ function HomeScreen() {
   useSpeechRecognitionEvent('end', () => {
     if (focused && !voiceAssistant?.handsFreeEnabled) {
       setListening(false)
+      void deactivateVoiceAudioSession()
       if (!assistantRequestRef.current) voiceAssistant?.setVoiceState?.(VOICE_STATE.IDLE)
     }
   })
   useSpeechRecognitionEvent('error', (event) => {
     if (focused && !voiceAssistant?.handsFreeEnabled) {
       setListening(false)
+      void deactivateVoiceAudioSession()
       if (event.error !== 'aborted') {
         setError(event.message || 'Voice recognition failed. Try again or use search.')
         voiceAssistant?.setVoiceState?.(VOICE_STATE.ERROR)
@@ -573,9 +586,13 @@ function HomeScreen() {
         return
       }
       setError('')
+      await voiceAssistant?.stopSpeaking?.()
+      await Speech.stop().catch(() => {})
+      await activateVoiceAudioSession()
       voiceAssistant?.setVoiceState?.(VOICE_STATE.LISTENING)
       ExpoSpeechRecognitionModule.start({ ...VOICE_SEARCH_OPTIONS })
     } catch (e) {
+      void deactivateVoiceAudioSession()
       setError(e.message || 'Voice recognition is unavailable on this device.')
       voiceAssistant?.setVoiceState?.(VOICE_STATE.ERROR)
     }
@@ -829,17 +846,20 @@ function ApplicationsScreen() {
       return result
     } catch (e) { setError(e.message); return null } finally { setRefreshing(false) }
   }
-  voiceHandlerRef.current = async (text) => {
+  voiceHandlerRef.current = async (text, isCurrent = () => true) => {
+    const speakIfCurrent = (msg) => {
+      if (isCurrent()) voiceAssistant?.speakResponse?.(msg, { isCurrent })
+    }
     let command = parseApplicationsVoiceCommand(text)
     const pendingAction = pendingApplicationActionRef.current
     const normalized = normalizeVoiceText(text)
     if (pendingAction && /^(?:cancel|no|nope|not now)$/.test(normalized)) {
       pendingApplicationActionRef.current = null
-      voiceAssistant?.speakResponse?.('Okay, I cancelled that application lookup.')
+      speakIfCurrent('Okay, I cancelled that application lookup.')
       return true
     }
     if (pendingAction && /^(?:yes|yeah|yep|sure|okay|ok)$/.test(normalized)) {
-      voiceAssistant?.speakResponse?.('Which application do you mean? Say a company name or an application number.')
+      speakIfCurrent('Which application do you mean? Say a company name or an application number.')
       return true
     }
     if (pendingAction && command?.action === 'details' && command.index !== undefined) {
@@ -852,21 +872,22 @@ function ApplicationsScreen() {
     let applications = itemsRef.current
     if (applications === null || command.action === 'refresh') {
       applications = await load()
+      if (!isCurrent()) return true
       if (applications === null) {
-        voiceAssistant?.speakResponse?.('I could not load your applications. Please try again in a moment.')
+        speakIfCurrent('I could not load your applications. Please try again in a moment.')
         return true
       }
     }
     if (!applications.length) {
-      voiceAssistant?.speakResponse?.('You have not applied to any jobs yet.')
+      speakIfCurrent('You have not applied to any jobs yet.')
       return true
     }
     if (command.action === 'refresh') {
-      voiceAssistant?.speakResponse?.(`Applications refreshed. You have ${applications.length} ${applications.length === 1 ? 'application' : 'applications'}.`)
+      speakIfCurrent(`Applications refreshed. You have ${applications.length} ${applications.length === 1 ? 'application' : 'applications'}.`)
       return true
     }
     if (command.action === 'count') {
-      voiceAssistant?.speakResponse?.(`You have ${applications.length} applications. Say “read my applications” to hear their status, or ask about a numbered application.`)
+      speakIfCurrent(`You have ${applications.length} applications. Say “read my applications” to hear their status, or ask about a numbered application.`)
       return true
     }
     if (command.action === 'status' || command.action === 'details') {
@@ -876,36 +897,36 @@ function ApplicationsScreen() {
         requestedIndex = applications.findIndex((item) =>
           normalizeVoiceText(`${item.job.title} ${item.job.company}`).includes(query))
         if (requestedIndex < 0) {
-          voiceAssistant?.speakResponse?.(`I could not find an application matching ${command.query}.`)
+          speakIfCurrent(`I could not find an application matching ${command.query}.`)
           return true
         }
       }
       if (requestedIndex === undefined) {
         pendingApplicationActionRef.current = command.action
-        voiceAssistant?.speakResponse?.('Which application do you mean? Say “what is the status of my first application” or “read my applications”.')
+        speakIfCurrent('Which application do you mean? Say “what is the status of my first application” or “read my applications”.')
         return true
       }
       const index = requestedIndex === -1 ? applications.length - 1 : requestedIndex
       const application = applications[index]
       if (!application) {
-        voiceAssistant?.speakResponse?.(`There is no application number ${index + 1}.`)
+        speakIfCurrent(`There is no application number ${index + 1}.`)
         return true
       }
       const job = application.job
       const resume = application.resume ? ` The resume used was ${application.resume.filename}.` : ''
-      voiceAssistant?.speakResponse?.(`Application ${index + 1}: ${job.title} at ${job.company}. Current status: ${application.status}.${resume}`)
+      speakIfCurrent(`Application ${index + 1}: ${job.title} at ${job.company}. Current status: ${application.status}.${resume}`)
       return true
     }
     const lines = applications.slice(0, 5).map((item, index) =>
       `Number ${index + 1}, ${item.job.title} at ${item.job.company}, status ${item.status}.`)
     const extra = applications.length > lines.length ? ` There are ${applications.length - lines.length} more.` : ''
-    voiceAssistant?.speakResponse?.(`You have ${applications.length} applications. ${lines.join(' ')}${extra}`)
+    speakIfCurrent(`You have ${applications.length} applications. ${lines.join(' ')}${extra}`)
     return true
   }
   useEffect(() => { load() }, [])
   useEffect(() => {
     if (!focused || !voiceAssistant) return undefined
-    const handler = (text) => voiceHandlerRef.current(text)
+    const handler = (text, isCurrent) => voiceHandlerRef.current(text, isCurrent)
     return registerPageCommandHandler(voiceAssistant, handler)
   }, [focused, voiceAssistant])
   useEffect(() => {
@@ -986,11 +1007,36 @@ function ResumeProfileScreen() {
       dictatingRef.current = null
     }
   })
-  useSpeechRecognitionEvent('end', () => { if (!voiceAssistant?.handsFreeEnabled) { setDictating(null); dictatingRef.current = null } })
+  useSpeechRecognitionEvent('end', () => {
+    if (!voiceAssistant?.handsFreeEnabled) {
+      setDictating(null)
+      dictatingRef.current = null
+      if (focused) void deactivateVoiceAudioSession()
+    }
+  })
+  useSpeechRecognitionEvent('error', () => {
+    if (focused && !voiceAssistant?.handsFreeEnabled) {
+      setDictating(null)
+      dictatingRef.current = null
+      void deactivateVoiceAudioSession()
+    }
+  })
   async function dictate(field) {
     if (voiceAssistant?.handsFreeEnabled) { setError('Pause the voice assistant with the header microphone before dictating into a resume field.'); return }
-    try { const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync(); if (!permission.granted) return setError('Allow microphone permission to dictate.'); setError(''); setDictating(field); dictatingRef.current = field; ExpoSpeechRecognitionModule.start({ lang: 'en-IN', interimResults: true, continuous: false, addsPunctuation: true }) }
-    catch (e) { setError(e.message) }
+    try {
+      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync()
+      if (!permission.granted) return setError('Allow microphone permission to dictate.')
+      setError('')
+      await voiceAssistant?.stopSpeaking?.()
+      await Speech.stop().catch(() => {})
+      await activateVoiceAudioSession()
+      setDictating(field)
+      dictatingRef.current = field
+      ExpoSpeechRecognitionModule.start({ lang: 'en-IN', interimResults: true, continuous: false, addsPunctuation: true })
+    } catch (e) {
+      void deactivateVoiceAudioSession()
+      setError(e.message)
+    }
   }
   async function persistProfile(value) {
     setBusy(true); setError(''); setNotice('')
@@ -1005,32 +1051,34 @@ function ResumeProfileScreen() {
     } catch (e) { setError(e.message); return false } finally { setBusy(false) }
   }
   async function save() { await persistProfile(profileRef.current) }
-  function askForProfileValue(field) {
+  function askForProfileValue(field, isCurrent = () => true) {
     pendingProfileFieldRef.current = field
     const label = PROFILE_FIELDS.find(([key]) => key === field)?.[1] || field
-    voiceAssistant?.speakResponse?.(`What should I set your ${label} to?`)
+    if (isCurrent()) voiceAssistant?.speakResponse?.(`What should I set your ${label} to?`, { isCurrent })
     return true
   }
-  function askForProfileField(value = '') {
+  function askForProfileField(value = '', isCurrent = () => true) {
     pendingProfileQuestionRef.current = 'field'
     pendingProfileValueRef.current = value
-    voiceAssistant?.speakResponse?.('Which profile field would you like to update? For example, say “skills”.')
+    if (isCurrent()) voiceAssistant?.speakResponse?.('Which profile field would you like to update? For example, say “skills”.', { isCurrent })
     return true
   }
-  async function stageProfileUpdate(field, value) {
+  async function stageProfileUpdate(field, value, isCurrent = () => true) {
     let profile = profileRef.current
     if (!profile) {
       try {
         profile = await loadProfile()
       } catch (e) {
+        if (!isCurrent()) return true
         setError(e.message)
-        voiceAssistant?.speakResponse?.('I could not load your profile, so I could not update it. Please check the message on screen.')
+        voiceAssistant?.speakResponse?.('I could not load your profile, so I could not update it. Please check the message on screen.', { isCurrent })
         return true
       }
     }
+    if (!isCurrent()) return true
     if (!profile) {
       setError('Your resume profile could not be loaded. Please try again.')
-      voiceAssistant?.speakResponse?.('Your profile could not be loaded. Please check the message on screen.')
+      voiceAssistant?.speakResponse?.('Your profile could not be loaded. Please check the message on screen.', { isCurrent })
       return true
     }
     const updated = { ...profile, [field]: value }
@@ -1042,24 +1090,27 @@ function ResumeProfileScreen() {
     pendingProfileQuestionRef.current = null
     pendingProfileValueRef.current = ''
     const label = PROFILE_FIELDS.find(([key]) => key === field)?.[1] || field
-    voiceAssistant?.speakResponse?.(`I updated ${label} in your profile draft. Would you like me to save it now? Say yes to save, no to keep editing, or “discard changes”.`)
+    voiceAssistant?.speakResponse?.(`I updated ${label} in your profile draft. Would you like me to save it now? Say yes to save, no to keep editing, or “discard changes”.`, { isCurrent })
     return true
   }
-  voiceHandlerRef.current = async (text) => {
+  voiceHandlerRef.current = async (text, isCurrent = () => true) => {
+    const speakIfCurrent = (msg) => {
+      if (isCurrent()) voiceAssistant?.speakResponse?.(msg, { isCurrent })
+    }
     const normalized = normalizeVoiceText(text)
     if (hasUnsavedChanges && /^(?:yes|yeah|yep|sure|okay|ok|confirm|save it|save now)(?: please)?$/.test(normalized)) {
       pendingProfileFieldRef.current = null
       pendingProfileQuestionRef.current = null
       pendingProfileValueRef.current = ''
       const saved = await persistProfile(profileRef.current)
-      voiceAssistant?.speakResponse?.(saved ? 'Your profile changes are saved.' : 'I could not save your profile changes. Please check the error on screen.')
+      speakIfCurrent(saved ? 'Your profile changes are saved.' : 'I could not save your profile changes. Please check the error on screen.')
       return true
     }
     if (hasUnsavedChanges && /^(?:no|nope|not now|keep editing|continue editing|cancel)(?: please)?$/.test(normalized)) {
       pendingProfileFieldRef.current = null
       pendingProfileQuestionRef.current = null
       pendingProfileValueRef.current = ''
-      voiceAssistant?.speakResponse?.('Okay, I will keep the changes as a draft. Say “save my profile” when you are ready.')
+      speakIfCurrent('Okay, I will keep the changes as a draft. Say “save my profile” when you are ready.')
       return true
     }
     if (isProfileDiscardRequest(text)) {
@@ -1067,7 +1118,7 @@ function ResumeProfileScreen() {
       pendingProfileQuestionRef.current = null
       pendingProfileValueRef.current = ''
       if (!hasUnsavedChanges || !savedProfileRef.current) {
-        voiceAssistant?.speakResponse?.('There are no unsaved profile changes to discard.')
+        speakIfCurrent('There are no unsaved profile changes to discard.')
         return true
       }
       const restored = { ...savedProfileRef.current }
@@ -1075,7 +1126,7 @@ function ResumeProfileScreen() {
       setProfile(restored)
       setHasUnsavedChanges(false)
       setNotice('Unsaved profile changes were discarded.')
-      voiceAssistant?.speakResponse?.('I discarded the unsaved profile changes.')
+      speakIfCurrent('I discarded the unsaved profile changes.')
       return true
     }
     if (isProfileReadRequest(text)) {
@@ -1087,16 +1138,18 @@ function ResumeProfileScreen() {
         try {
           details = await loadProfile()
         } catch (e) {
+          if (!isCurrent()) return true
           setError(e.message)
-          voiceAssistant?.speakResponse?.('I could not load your resume profile. Please check the message on screen.')
+          speakIfCurrent('I could not load your resume profile. Please check the message on screen.')
           return true
         }
       }
+      if (!isCurrent()) return true
       const summary = PROFILE_FIELDS
         .filter(([key]) => details[key])
         .map(([key, label]) => `${label}: ${details[key]}`)
         .join('. ')
-      voiceAssistant?.speakResponse?.(summary ? `Here is your resume profile. ${summary}` : 'Your resume profile is empty.')
+      speakIfCurrent(summary ? `Here is your resume profile. ${summary}` : 'Your resume profile is empty.')
       return true
     }
     if (isProfileSaveRequest(text)) {
@@ -1108,13 +1161,15 @@ function ResumeProfileScreen() {
         try {
           details = await loadProfile()
         } catch (e) {
+          if (!isCurrent()) return true
           setError(e.message)
-          voiceAssistant?.speakResponse?.('I could not load your profile, so I could not save it. Please check the message on screen.')
+          speakIfCurrent('I could not load your profile, so I could not save it. Please check the message on screen.')
           return true
         }
       }
+      if (!isCurrent()) return true
       const saved = await persistProfile(details)
-      voiceAssistant?.speakResponse?.(saved ? 'Your resume profile is saved.' : 'I could not save your resume profile. Please check the error on screen.')
+      speakIfCurrent(saved ? 'Your resume profile is saved.' : 'I could not save your resume profile. Please check the error on screen.')
       return true
     }
     const update = parseProfileUpdateRequest(text)
@@ -1123,52 +1178,52 @@ function ResumeProfileScreen() {
       pendingProfileValueRef.current = ''
     }
     if (!update && isProfileEditRequest(text)) {
-      return askForProfileField()
+      return askForProfileField('', isCurrent)
     }
     if (!update && pendingProfileQuestionRef.current === 'field') {
       const field = getProfileFieldKey(text)
       if (!field) {
-        voiceAssistant?.speakResponse?.('Please name a profile field, such as full name, email, phone, location, skills, education, experience, or projects.')
+        speakIfCurrent('Please name a profile field, such as full name, email, phone, location, skills, education, experience, or projects.')
         return true
       }
       const pendingValue = pendingProfileValueRef.current
       pendingProfileQuestionRef.current = null
       pendingProfileValueRef.current = ''
-      if (pendingValue) return stageProfileUpdate(field, pendingValue)
-      return askForProfileValue(field)
+      if (pendingValue) return stageProfileUpdate(field, pendingValue, isCurrent)
+      return askForProfileValue(field, isCurrent)
     }
     if (!update && pendingProfileFieldRef.current) {
       if (/^cancel(?: please)?$/.test(normalized)) {
         pendingProfileFieldRef.current = null
-        voiceAssistant?.speakResponse?.('Okay, I cancelled that field update.')
+        speakIfCurrent('Okay, I cancelled that field update.')
         return true
       }
       if (/^(?:yes|yeah|yep|sure|okay|ok|no|nope|not now)(?: please)?$/.test(normalized)) {
-        return askForProfileValue(pendingProfileFieldRef.current)
+        return askForProfileValue(pendingProfileFieldRef.current, isCurrent)
       }
       const field = pendingProfileFieldRef.current
-      return stageProfileUpdate(field, String(text || '').trim().replace(/[.!?]+$/, ''))
+      return stageProfileUpdate(field, String(text || '').trim().replace(/[.!?]+$/, ''), isCurrent)
     }
     if (!update) return false
     const field = update.field || activeFieldRef.current
     if (!field) {
-      return askForProfileField(update.value)
+      return askForProfileField(update.value, isCurrent)
     }
     if (!update.value) {
-      return askForProfileValue(field)
+      return askForProfileValue(field, isCurrent)
     }
     if (/\b(?:and then )?(?:update|change|set|edit)\s+(?:my\s+)?(?:profile\s+)?(?:full name|name|email|phone|linkedin|github|portfolio|skills?|experience|education|projects?|location)\b/i.test(update.value)) {
-      voiceAssistant?.speakResponse?.('For accuracy, please update one profile field at a time.')
+      speakIfCurrent('For accuracy, please update one profile field at a time.')
       return true
     }
     pendingProfileFieldRef.current = null
     pendingProfileQuestionRef.current = null
     pendingProfileValueRef.current = ''
-    return stageProfileUpdate(field, update.value)
+    return stageProfileUpdate(field, update.value, isCurrent)
   }
   useEffect(() => {
     if (!focused || !voiceAssistant) return undefined
-    const handler = (text) => voiceHandlerRef.current(text)
+    const handler = (text, isCurrent) => voiceHandlerRef.current(text, isCurrent)
     return registerPageCommandHandler(voiceAssistant, handler)
   }, [focused, voiceAssistant])
   return <SafeAreaView style={styles.screen}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={styles.scroll}>
@@ -1215,18 +1270,22 @@ function SavedResumesScreen() {
     try { const result = await api.downloadResume(item.id); await shareBlob(result.data, item.filename); return true }
     catch (e) { setError(e.message); return false } finally { setBusy(null) }
   }
-  voiceHandlerRef.current = async (text) => {
+  voiceHandlerRef.current = async (text, isCurrent = () => true) => {
+    const speakIfCurrent = (msg) => {
+      if (isCurrent()) voiceAssistant?.speakResponse?.(msg, { isCurrent })
+    }
     if (isSavedResumesRequest(text)) {
       let resumes = itemsRef.current
       if (resumes === null) {
         resumes = await api.savedResumes()
         setItems(resumes); itemsRef.current = resumes
       }
+      if (!isCurrent()) return true
       if (!resumes.length) {
-        voiceAssistant?.speakResponse?.('You do not have any saved resumes yet.')
+        speakIfCurrent('You do not have any saved resumes yet.')
       } else {
         const names = resumes.slice(0, 5).map((item, index) => `Number ${index + 1}, ${item.title} for ${item.company}.`)
-        voiceAssistant?.speakResponse?.(`You have ${resumes.length} saved resumes. ${names.join(' ')}`)
+        speakIfCurrent(`You have ${resumes.length} saved resumes. ${names.join(' ')}`)
       }
       return true
     }
@@ -1234,7 +1293,7 @@ function SavedResumesScreen() {
     const match = command.match(/^(?:please )?(?:download|open)\s+(?:my\s+)?(?:the\s+)?(first|second|third|fourth|fifth|last|latest|number \d+|\d+)\s+(?:saved\s+)?resume(?:\s+please)?$/)
     if (!match) {
       if (/^(?:please )?(?:download|open)\b.*\b(?:saved )?resumes?\b/.test(command)) {
-        voiceAssistant?.speakResponse?.('Which saved resume do you mean? Say “download the first resume” or give me its number.')
+        speakIfCurrent('Which saved resume do you mean? Say “download the first resume” or give me its number.')
         return true
       }
       return false
@@ -1244,20 +1303,21 @@ function SavedResumesScreen() {
       resumes = await api.savedResumes()
       setItems(resumes); itemsRef.current = resumes
     }
+    if (!isCurrent()) return true
     const index = ({ first: 0, second: 1, third: 2, fourth: 3, fifth: 4 })[match[1]] ??
       (match[1] === 'last' || match[1] === 'latest' ? resumes.length - 1 : Number(match[1].replace('number ', '')) - 1)
     const resume = resumes[index]
     if (!resume) {
-      voiceAssistant?.speakResponse?.(`There is no resume number ${index + 1}.`)
+      speakIfCurrent(`There is no resume number ${index + 1}.`)
       return true
     }
-    voiceAssistant?.speakResponse?.(`Opening share options for ${resume.title}.`)
+    speakIfCurrent(`Opening share options for ${resume.title}.`)
     await download(resume)
     return true
   }
   useEffect(() => {
     if (!focused || !voiceAssistant) return undefined
-    const handler = (text) => voiceHandlerRef.current(text)
+    const handler = (text, isCurrent) => voiceHandlerRef.current(text, isCurrent)
     return registerPageCommandHandler(voiceAssistant, handler)
   }, [focused, voiceAssistant])
   return <SafeAreaView style={styles.screen}><FlatList data={items || []} keyExtractor={(x) => String(x.id)} contentContainerStyle={styles.scroll} onRefresh={load} refreshing={items === null}
@@ -1310,9 +1370,12 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
   const processingRef = React.useRef(false)
   const commandQueueRef = React.useRef([])
   const commandDeduperRef = React.useRef(createVoiceCommandDeduper())
+  const commandTurnGateRef = React.useRef(createVoiceTurnGate())
   const conversationHistoryRef = React.useRef([])
   const activationInFlightRef = React.useRef(false)
   const handsFreeRecognitionOptionsRef = React.useRef(null)
+  const audioCapabilitiesRef = React.useRef({ aecAvailable: false, nsAvailable: false, active: false })
+  const lastInterimRef = React.useRef('')
   const introducedRef = React.useRef(false)
   const pendingConfirmationRef = React.useRef(null)
   const speechOutputRef = React.useRef(false)
@@ -1408,8 +1471,11 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     }
   }
 
-  function stopAssistantSpeech() {
-    if (!speechOutputRef.current) return
+  function stopAssistantSpeech({ preserveListeningState = false } = {}) {
+    if (!speechOutputRef.current) {
+      Speech.stop().catch(() => {})
+      return
+    }
     rememberAssistantSpeech()
     speechRunRef.current += 1
     speechOutputRef.current = false
@@ -1421,13 +1487,21 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       clearTimeout(speechFallbackTimerRef.current)
       speechFallbackTimerRef.current = null
     }
-    Speech.stop()
+    Speech.stop().catch(() => {})
+    if (preserveListeningState && enabledRef.current && appActiveRef.current) {
+      updateVoiceState(recognizingRef.current ? VOICE_STATE.LISTENING : VOICE_STATE.INTERRUPTED)
+      if (!recognizingRef.current && !processingRef.current) {
+        updateVoiceState(VOICE_STATE.LISTENING)
+        scheduleRecognition(250)
+      }
+      return
+    }
     updateVoiceState(VOICE_STATE.INTERRUPTED)
   }
 
-  function speakAssistant(text) {
+  function speakAssistant(text, { isCurrent = () => true } = {}) {
     const message = String(text || '').trim()
-    if (!message || !appActiveRef.current) return
+    if (!message || !appActiveRef.current || !isCurrent()) return
     recordConversationTurn('assistant', message)
     if (speechFallbackTimerRef.current) {
       clearTimeout(speechFallbackTimerRef.current)
@@ -1435,6 +1509,7 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     }
     const run = ++speechRunRef.current
     speechOutputRef.current = true
+    interruptOnlyRef.current = true
     updateVoiceState(VOICE_STATE.SPEAKING)
     assistantSpeechTextRef.current = message
     assistantSpeechCursorRef.current = 0
@@ -1455,11 +1530,26 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       assistantSpeechStartedAtRef.current = 0
       interruptOnlyRef.current = false
       updateVoiceState(enabledRef.current && appActiveRef.current ? VOICE_STATE.LISTENING : VOICE_STATE.IDLE)
-      if (mountedRef.current && enabledRef.current && appActiveRef.current) scheduleRecognition(400)
+      if (mountedRef.current && enabledRef.current && appActiveRef.current && !recognizingRef.current && !processingRef.current) {
+        scheduleRecognition(350)
+      }
     }
     speechFallbackTimerRef.current = setTimeout(finishSpeaking, Math.min(30000, Math.max(5000, message.length * 80 + 2000)))
     Speech.stop().then(() => {
-      if (speechRunRef.current !== run) return
+      if (speechRunRef.current !== run || !appActiveRef.current || !isCurrent()) {
+        if (speechRunRef.current === run) {
+          if (speechFallbackTimerRef.current) {
+            clearTimeout(speechFallbackTimerRef.current)
+            speechFallbackTimerRef.current = null
+          }
+          speechOutputRef.current = false
+          interruptOnlyRef.current = false
+          assistantSpeechTextRef.current = ''
+          assistantSpeechCursorRef.current = 0
+          assistantSpeechStartedAtRef.current = 0
+        }
+        return
+      }
       Speech.speak(message, {
         language: speechVoiceLanguageRef.current || 'en-IN',
         voice: speechVoiceIdentifierRef.current || undefined,
@@ -1480,7 +1570,9 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
           if (mountedRef.current) setError(e.message || 'The voice response could not be played.')
         },
       })
-      scheduleRecognition(300, true)
+      if (enabledRef.current && appActiveRef.current && !recognizingRef.current && !startingRef.current && !processingRef.current) {
+        scheduleRecognition(250, true)
+      }
     }).catch((e) => {
       finishSpeaking()
       if (mountedRef.current) setError(e.message || 'The voice response could not be played.')
@@ -1498,12 +1590,15 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       restartTimerRef.current = null
     }
     if (!next) {
+      commandTurnGateRef.current.invalidate()
       voiceAssistant.cancelAssistantRequest?.()
       commandQueueRef.current = []
       commandDeduperRef.current.reset()
+      lastInterimRef.current = ''
       speechRunRef.current += 1
       if (recognizingRef.current || startingRef.current) ExpoSpeechRecognitionModule.abort()
       recognizingRef.current = false
+      startingRef.current = false
       setListening(false)
       setLevel(0)
       speechOutputRef.current = false
@@ -1516,7 +1611,8 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
         clearTimeout(speechFallbackTimerRef.current)
         speechFallbackTimerRef.current = null
       }
-      Speech.stop()
+      Speech.stop().catch(() => {})
+      void deactivateVoiceAudioSession()
     }
   }
 
@@ -1557,6 +1653,7 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
         return
       }
       await voiceSettingsReadyRef.current
+      audioCapabilitiesRef.current = await activateVoiceAudioSession()
       setHandsFree(true)
       if (!introducedRef.current) {
         introducedRef.current = true
@@ -1581,21 +1678,24 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       appActiveRef.current = active
       setAppActive(active)
       if (!active) {
+        commandTurnGateRef.current.invalidate()
         voiceAssistant.cancelAssistantRequest?.()
         if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
         restartTimerRef.current = null
         commandQueueRef.current = []
         commandDeduperRef.current.reset()
+        lastInterimRef.current = ''
         recentAssistantSpeechRef.current = null
         if (recognizingRef.current || startingRef.current) ExpoSpeechRecognitionModule.abort()
         recognizingRef.current = false
+        startingRef.current = false
         setListening(false)
         setLevel(0)
         if (speechFallbackTimerRef.current) {
           clearTimeout(speechFallbackTimerRef.current)
           speechFallbackTimerRef.current = null
         }
-        Speech.stop()
+        Speech.stop().catch(() => {})
         speechRunRef.current += 1
         speechOutputRef.current = false
         interruptOnlyRef.current = false
@@ -1603,8 +1703,14 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
         assistantSpeechCursorRef.current = 0
         assistantSpeechStartedAtRef.current = 0
         updateVoiceState(VOICE_STATE.IDLE)
-      } else {
-        scheduleRecognition(400)
+        void deactivateVoiceAudioSession()
+      } else if (enabledRef.current) {
+        void activateVoiceAudioSession().then((caps) => {
+          audioCapabilitiesRef.current = caps
+          if (mountedRef.current && enabledRef.current && appActiveRef.current) {
+            scheduleRecognition(400)
+          }
+        })
       }
     })
     return () => subscription.remove()
@@ -1620,15 +1726,18 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
   }, [enabled, appActive])
 
   React.useEffect(() => () => {
+    commandTurnGateRef.current.invalidate()
     if (restartTimerRef.current) clearTimeout(restartTimerRef.current)
     if (speechFallbackTimerRef.current) clearTimeout(speechFallbackTimerRef.current)
     if (recognizingRef.current) ExpoSpeechRecognitionModule.abort()
-    Speech.stop()
+    Speech.stop().catch(() => {})
+    void deactivateVoiceAudioSession()
     speechRunRef.current += 1
     enabledRef.current = false
     voiceAssistant.handsFreeEnabled = false
     voiceAssistant.toggleHandsFree = null
     voiceAssistant.speakResponse = null
+    voiceAssistant.stopSpeaking = null
     voiceAssistant.setVoiceState = null
     voiceAssistant.getConversationHistory = null
     voiceAssistant.recordConversationTurn = null
@@ -1664,6 +1773,11 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
   }
   voiceAssistant.toggleHandsFree = toggleHandsFree
   voiceAssistant.speakResponse = speakAssistant
+  voiceAssistant.stopSpeaking = () => {
+    commandTurnGateRef.current.invalidate()
+    voiceAssistant.cancelAssistantRequest?.()
+    stopAssistantSpeech({ preserveListeningState: true })
+  }
   voiceAssistant.setVoiceState = updateVoiceState
   voiceAssistant.getConversationHistory = () => conversationHistoryRef.current.map((turn) => ({ ...turn }))
   voiceAssistant.recordConversationTurn = recordConversationTurn
@@ -1680,11 +1794,16 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     voiceAssistant.listeners.forEach((listener) => listener(status))
   }, [enabled, listening, error, level, voiceState, voiceAssistant])
 
-  async function dispatchCommand(text) {
+  async function dispatchCommand(text, turn) {
+    const isCurrent = () => commandTurnGateRef.current.isCurrent(turn) && enabledRef.current && appActiveRef.current
+    const speakTurn = (message) => {
+      if (isCurrent()) speakAssistant(message, { isCurrent })
+    }
+    if (!isCurrent()) return
     updateVoiceState(VOICE_STATE.PROCESSING)
     const interruption = parseInterruption(text)
     if (interruption) {
-      if (speechOutputRef.current) stopAssistantSpeech()
+      if (speechOutputRef.current) stopAssistantSpeech({ preserveListeningState: !interruption.remainder })
       if (interruption.remainder) text = interruption.remainder
       else if (!/^cancel\b/.test(normalizeVoiceText(text))) return
     }
@@ -1703,34 +1822,34 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       }
       if (/^(?:no|nope|cancel|keep me signed in)(?:\s+please)?$/.test(normalized)) {
         pendingConfirmationRef.current = null
-        speakAssistant('Okay, I will keep you signed in.')
+        speakTurn('Okay, I will keep you signed in.')
         return
       }
       pendingConfirmationRef.current = null
     }
     if (SIGN_OUT_RE.test(normalized)) {
       pendingConfirmationRef.current = 'signout'
-      speakAssistant('Do you want me to sign out? Say yes or no. Your sign-in credentials stay typed, not spoken.')
+      speakTurn('Do you want me to sign out? Say yes or no. Your sign-in credentials stay typed, not spoken.')
       return
     }
     if (APP_PAGES_HELP_RE.test(normalized)) {
-      speakAssistant('The app pages are Find jobs, Applied, Profile, and My resumes. Say “open Find jobs”, “go to Applied”, “open Profile”, or “show My resumes”. On Find jobs, search, open a job, apply, give feedback, or say “clear filters” to reset the search. On Applied, read or refresh your applications, ask how many you have, or ask for the status of a numbered application. On Profile, read your details or say “update my skills to Python and SQL”; I will ask before saving, and you can say yes, no, or discard changes. In My resumes, list saved resumes or download one by number. Say “back” to return to the previous tab. Say “sign out” when you want to leave; I will ask you to confirm. Sign-in credentials must be typed.')
+      speakTurn('The app pages are Find jobs, Applied, Profile, and My resumes. Say “open Find jobs”, “go to Applied”, “open Profile”, or “show My resumes”. On Find jobs, search, open a job, apply, give feedback, or say “clear filters” to reset the search. On Applied, read or refresh your applications, ask how many you have, or ask for the status of a numbered application. On Profile, read your details or say “update my skills to Python and SQL”; I will ask before saving, and you can say yes, no, or discard changes. In My resumes, list saved resumes or download one by number. Say “back” to return to the previous tab. Say “sign out” when you want to leave; I will ask you to confirm. Sign-in credentials must be typed.')
       return
     }
     if (/^(?:what page am i on|where am i|which page is open)$/.test(normalized)) {
       const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
-      speakAssistant(`You are on ${pageLabels[route] || 'the sign-in page'}.`)
+      speakTurn(`You are on ${pageLabels[route] || 'the sign-in page'}.`)
       return
     }
     if (isClearFiltersRequest(text)) {
       if (route === 'Search') {
-        if (voiceAssistant.homeCommandHandler) await voiceAssistant.homeCommandHandler(text)
+        if (voiceAssistant.homeCommandHandler) await voiceAssistant.homeCommandHandler(text, isCurrent)
         else {
           setError('Job search is not ready yet. Please try that command again.')
-          speakAssistant('Job search is not ready yet. Please try that command again.')
+          speakTurn('Job search is not ready yet. Please try that command again.')
         }
       } else {
-        voiceAssistant.pendingPageCommand = text
+        voiceAssistant.pendingPageCommand = { text, isCurrent }
         navigationRef.navigate('Main', { screen: 'Search' })
         setError('')
       }
@@ -1739,12 +1858,13 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     const pageAction = getVoicePageAction(text)
     if (pageAction) {
       if (route === pageAction && voiceAssistant.pageCommandHandler) {
-        const handled = await voiceAssistant.pageCommandHandler(text)
+        const handled = await voiceAssistant.pageCommandHandler(text, isCurrent)
+        if (!isCurrent()) return
         if (handled) return
-        speakAssistant(`I can’t match that action on ${pageAction === 'Applications' ? 'Applied' : pageAction === 'Resume' ? 'Profile' : 'My resumes'}. Ask what you can do on this page for examples.`)
+        speakTurn(`I can’t match that action on ${pageAction === 'Applications' ? 'Applied' : pageAction === 'Resume' ? 'Profile' : 'My resumes'}. Ask what you can do on this page for examples.`)
         return
       } else {
-        voiceAssistant.pendingPageCommand = text
+        voiceAssistant.pendingPageCommand = { text, isCurrent }
         navigationRef.navigate('Main', { screen: pageAction })
         setError('')
         return
@@ -1755,21 +1875,22 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       navigationRef.navigate('Main', { screen: destination })
       setError('')
       const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
-      speakAssistant(`Opening ${pageLabels[destination]}.`)
+      speakTurn(`Opening ${pageLabels[destination]}.`)
       return
     }
     if (/^(?:please\s+)?(?:go\s+)?back(?:\s+please)?$|^(?:close|dismiss)(?:\s+(?:this|it|job))?$/i.test(normalized)) {
       if (route === 'Search' && voiceAssistant.homeCommandHandler) {
-        const handled = await voiceAssistant.homeCommandHandler('back')
-        if (handled !== false) return
+        const handled = await voiceAssistant.homeCommandHandler('back', isCurrent)
+        if (!isCurrent() || handled !== false) return
       }
-      const destination = voiceAssistant.navigateBack?.()
+      const backDestination = voiceAssistant.navigateBack?.()
       const pageLabels = { Search: 'Find jobs', Applications: 'Applied', Resume: 'Profile', Saved: 'My resumes' }
-      speakAssistant(destination ? `Back to ${pageLabels[destination] || 'the previous page'}.` : 'You are already on Find jobs.')
+      speakTurn(backDestination ? `Back to ${pageLabels[backDestination] || 'the previous page'}.` : 'You are already on Find jobs.')
       return
     }
     if (route && route !== 'Search' && voiceAssistant.pageCommandHandler) {
-      const handled = await voiceAssistant.pageCommandHandler(text)
+      const handled = await voiceAssistant.pageCommandHandler(text, isCurrent)
+      if (!isCurrent()) return
       if (handled) {
         setError('')
         return
@@ -1782,10 +1903,10 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
           Resume: 'On Profile, read or update your resume details. I will ask before saving a voice edit; say yes to save, no to keep editing, or “discard changes”.',
           Saved: 'In My resumes, I can list your saved resumes or download one. Say “show my saved resumes” or “download the first resume.”',
         }
-        speakAssistant(pageHelp[route] || 'I can help you search jobs or open the app pages. Ask “what pages are available?” for options.')
+        speakTurn(pageHelp[route] || 'I can help you search jobs or open the app pages. Ask “what pages are available?” for options.')
         return
       }
-      voiceAssistant.pendingPageCommand = text
+      voiceAssistant.pendingPageCommand = { text, isCurrent }
       navigationRef.navigate('Main', { screen: 'Search' })
       return
     }
@@ -1793,22 +1914,25 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       setError('Job search is not ready yet. Please try that command again.')
       return
     }
-    await voiceAssistant.homeCommandHandler(text)
-    setError('')
+    await voiceAssistant.homeCommandHandler(text, isCurrent)
+    if (isCurrent()) setError('')
   }
 
   function runVoiceCommand(command) {
+    const turn = commandTurnGateRef.current.begin()
     voiceAssistant.cancelAssistantRequest?.()
     if (processingRef.current) {
-      commandQueueRef.current = [command]
+      commandQueueRef.current = [{ text: command, turn }]
       return
     }
 
     processingRef.current = true
-    const runNext = (text) => {
-      dispatchCommand(text).catch((e) => {
-        setError(e.message || 'The voice command could not be completed.')
-        updateVoiceState(VOICE_STATE.ERROR)
+    const runNext = (entry) => {
+      dispatchCommand(entry.text, entry.turn).catch((e) => {
+        if (commandTurnGateRef.current.isCurrent(entry.turn)) {
+          setError(e.message || 'The voice command could not be completed.')
+          updateVoiceState(VOICE_STATE.ERROR)
+        }
       }).finally(() => {
         const next = commandQueueRef.current.shift()
         if (next && enabledRef.current && appActiveRef.current) {
@@ -1824,7 +1948,7 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
         }
       })
     }
-    runNext(command)
+    runNext({ text: command, turn })
   }
 
   useSpeechRecognitionEvent('start', () => {
@@ -1837,6 +1961,7 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
       return
     }
     recognizingRef.current = true
+    startingRef.current = false
     setListening(true)
     setLevel(0)
     updateVoiceState(speechOutputRef.current ? VOICE_STATE.SPEAKING : VOICE_STATE.LISTENING)
@@ -1851,6 +1976,12 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     if (!enabledRef.current || !appActiveRef.current) return
     const phrase = event.results?.[0]?.transcript?.trim()
     if (!phrase) return
+    if (!event.isFinal) {
+      if (phrase === lastInterimRef.current) return
+      lastInterimRef.current = phrase
+    } else {
+      lastInterimRef.current = ''
+    }
     const interruption = parseInterruption(phrase)
     const recentSpeech = speechOutputRef.current ? null : recentAssistantSpeechRef.current
     const elapsed = Math.max(0, Date.now() - assistantSpeechStartedAtRef.current)
@@ -1867,19 +1998,37 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     })
     if (resultType === 'echo') return
     if (speechOutputRef.current) {
-      stopAssistantSpeech()
-    } else if (interruptOnlyRef.current && !interruption) {
-      return
+      const shouldInterrupt = shouldInterruptAssistantSpeech({
+        transcript: phrase,
+        resultType,
+        isFinal: event.isFinal,
+        isInterruption: Boolean(interruption),
+      })
+      if (!shouldInterrupt) return
+      const isPureStop = Boolean(interruption && !interruption.remainder && !/^cancel\b/.test(normalizeVoiceText(phrase)))
+      commandTurnGateRef.current.invalidate()
+      voiceAssistant.cancelAssistantRequest?.()
+      stopAssistantSpeech({ preserveListeningState: isPureStop })
+      if (isPureStop) {
+        voiceAssistant.homeTranscriptHandler?.('')
+        return
+      }
     }
-    voiceAssistant.homeTranscriptHandler?.(phrase)
+    voiceAssistant.homeTranscriptHandler?.(interruption?.remainder || phrase)
     if (!event.isFinal) return
     const command = interruption?.remainder || phrase
-    if (interruption && !interruption.remainder && !/^cancel\b/.test(normalizeVoiceText(phrase))) return
+    if (interruption && !interruption.remainder && !/^cancel\b/.test(normalizeVoiceText(phrase))) {
+      voiceAssistant.homeTranscriptHandler?.('')
+      return
+    }
     if (!commandDeduperRef.current.accept(command)) return
+    voiceAssistant.homeTranscriptHandler?.('')
     runVoiceCommand(command)
   })
   useSpeechRecognitionEvent('end', () => {
     recognizingRef.current = false
+    startingRef.current = false
+    lastInterimRef.current = ''
     setListening(false)
     setLevel(0)
     if (enabledRef.current && appActiveRef.current && !processingRef.current) {
@@ -1890,7 +2039,15 @@ function HandsFreeVoiceAssistant({ voiceAssistant, onSignOut }) {
     }
   })
   useSpeechRecognitionEvent('error', (event) => {
-    if (!enabledRef.current || event.error === 'aborted' || event.error === 'no-speech') return
+    recognizingRef.current = false
+    startingRef.current = false
+    if (!enabledRef.current || event.error === 'aborted' || event.error === 'no-speech' || event.error === 'speech-timeout') return
+    if (event.error === 'busy') {
+      if (appActiveRef.current && !processingRef.current) {
+        scheduleRecognition(900, speechOutputRef.current)
+      }
+      return
+    }
     const reason = event.error === 'network'
       ? 'Speech recognition is unavailable right now. Check your connection, then tap the microphone to retry.'
       : event.message || 'Speech recognition encountered an error.'
@@ -1921,6 +2078,7 @@ function AppShell() {
     pendingPageCommand: null,
     navigateBack: null,
     speakResponse: null,
+    stopSpeaking: null,
     availableSpeechVoices: [],
     selectedVoiceIdentifier: null,
     voiceSettingsError: '',

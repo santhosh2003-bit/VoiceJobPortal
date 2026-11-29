@@ -283,10 +283,13 @@ def generate_job_resume(job_id: int, user: dict = Depends(current_user),
     try:
         path, filename, resume_id = resume_service.generate(conn, user, job_id)
     except ValueError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(409, str(exc)) from None
     except LookupError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(404, str(exc)) from None
     except RuntimeError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(503, str(exc)) from None
     return FileResponse(path, media_type="application/pdf", filename=filename,
                         headers={"X-Resume-Id": str(resume_id)})
