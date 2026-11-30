@@ -24,7 +24,7 @@ _ONES = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six":
 _TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
           "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
 _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
-_UNIT_AFTER = {"year", "years", "yr", "yrs", "lakh", "lakhs", "lac", "lacs", "lack", "lacks", "lpa", "day", "days",
+_UNIT_AFTER = {"year", "years", "yr", "yrs", "lakh", "lakhs", "lac", "lacs", "lack", "lacks", "lpa", "l", "day", "days",
                "week", "weeks", "month", "months", "k", "thousand", "plus", "+", "hour", "hours"}
 _REF_BEFORE = {"number", "no", "job", "position", "option", "result", "item", "card"}
 
@@ -289,21 +289,25 @@ class Vocab:
     companies: dict[str, str]
     skills: dict[str, str]
     role_words: set[str]
+    categories: dict[str, str] = field(default_factory=dict)
     location_re: re.Pattern = field(init=False)
     company_re: re.Pattern = field(init=False)
     skill_re: re.Pattern = field(init=False)
+    category_re: re.Pattern = field(init=False)
 
     def __post_init__(self) -> None:
         self.location_re = _alternation(list(self.locations))
         self.company_re = _alternation(list(self.companies))
         self.skill_re = _alternation(list(self.skills))
+        self.category_re = _alternation(list(self.categories))
         self.role_list = sorted(self.role_words)
         self.location_words = {a: c for a, c in self.locations.items() if " " not in a and len(a) >= 4}
         self.skill_words = {a: c for a, c in self.skills.items() if " " not in a and len(a) >= 4}
         self.company_words = {a: c for a, c in self.companies.items() if " " not in a and len(a) >= 4}
 
     @classmethod
-    def build(cls, companies: list[str], skills: list[str], role_texts: list[str], cities: list[str]) -> "Vocab":
+    def build(cls, companies: list[str], skills: list[str], role_texts: list[str], cities: list[str],
+              categories: list[str] | None = None) -> "Vocab":
         locations: dict[str, list[str]] = {}
         for canonical, aliases in CITY_ALIASES.items():
             for a in aliases:
@@ -330,10 +334,18 @@ class Vocab:
         for s in skills:
             skill_map.setdefault(normalize(s), s)
 
+        category_map: dict[str, str] = {}
+        for category in categories or []:
+            for variant in (category, category.replace("&", "and")):
+                alias = normalize(variant)
+                if alias:
+                    category_map.setdefault(alias, category)
+
         words: set[str] = set()
         for text in role_texts:
             words.update(w for w in normalize(text).split() if w not in STOPWORDS and not _NUMERIC.fullmatch(w))
-        return cls(locations=locations, companies=comp, skills=skill_map, role_words=words)
+        return cls(locations=locations, companies=comp, skills=skill_map, role_words=words,
+                   categories=category_map)
 
     @classmethod
     def from_db(cls, conn: sqlite3.Connection) -> "Vocab":
@@ -342,6 +354,7 @@ class Vocab:
             skills=[r[0] for r in conn.execute("SELECT DISTINCT skill FROM job_skills")],
             role_texts=[r[0] for r in conn.execute("SELECT role_text FROM jobs WHERE is_active = 1")],
             cities=[r[0] for r in conn.execute("SELECT DISTINCT location FROM jobs")],
+            categories=[r[0] for r in conn.execute("SELECT DISTINCT category FROM jobs WHERE is_active = 1")],
         )
 
 
@@ -368,13 +381,20 @@ def get_vocab() -> Vocab:
 
 # ------------------------------------------------------------ extractors
 _NUM = r"(\d+(?:\.\d+)?)"
-_LAKH = r"(?:lakhs?|lacs?|lacks?|lpa)"
-_MAX_WORDS = r"below|under|less than|lesser than|up to|upto|maximum(?:\s+of)?|max|within|not more than|at most"
-_MIN_WORDS = (r"above|over|more than|greater than|at least|atleast|minimum(?:\s+of)?|min|"
-              r"starting(?:\s+from|\s+at)?|from|upwards of|beyond|exceeding")
+_LAKH = r"(?:lakhs?|lacs?|lacks?|lpa|l)\b"
+_SAL_RANGE_UNIT = rf"(?:{_LAKH}|k|thousand)"
+_MAX_WORDS = (r"not more than|no more than|no higher than|not above|not over|below|under|less than|lesser than|"
+              r"up to|upto|maximum(?:\s+of)?|max|within|at most")
+_MIN_WORDS = (r"not less than|no less than|not below|no lower than|not under|above|over|more than|greater than|"
+              r"at least|atleast|minimum(?:\s+of)?|min|starting(?:\s+from|\s+at)?|from|upwards of|beyond|exceeding")
 _SAL_KEY = r"(?:salary|salaries|package|ctc|pay|paying|pays|compensation|stipend|earning|income)"
 _DIR = rf"(?:({_MIN_WORDS}|{_MAX_WORDS})\s+)?"
 
+_SAL_MONTHLY_RANGE = re.compile(
+    rf"(?:(?P<key>{_SAL_KEY})\s+(?:(?:of|is|range|(?:in\s+)?between|from)\s+)?)?"
+    rf"(?:(?:in\s+)?between\s+|from\s+)?(?P<a>{_NUM})\s*(?P<ua>k|thousand)\s*(?:to|and|-)\s*"
+    rf"(?P<b>{_NUM})\s*(?P<ub>k|thousand)\b(?:\s+(?:per month|a month|monthly|pm))?"
+)
 _SAL_MONTHLY = re.compile(
     rf"(?:{_SAL_KEY}\s+(?:of\s+|is\s+)?)?{_DIR}{_NUM}\s*(?:k|thousand)\b(?:\s+(?:rupees|rs|inr))?"
     rf"(?:\s+(?:per month|a month|monthly|pm))?(?:\s+{_SAL_KEY})?"
@@ -383,8 +403,9 @@ _SAL_MONTHLY_RAW = re.compile(
     rf"(?:{_SAL_KEY}\s+(?:of\s+|is\s+)?)?{_DIR}{_NUM}\s*(?:rupees|rs|inr)?\s+(?:per month|a month|monthly)\b"
 )
 _SAL_RANGE = re.compile(
-    rf"(?:{_SAL_KEY}\s+(?:of\s+|is\s+|range\s+)?)?(?:between\s+|from\s+)?{_NUM}\s*(?:{_LAKH})?\s*(?:to|and|-)\s*"
-    rf"{_NUM}\s*{_LAKH}(?:\s+per annum)?(?:\s+{_SAL_KEY})?"
+    rf"(?:(?P<key>{_SAL_KEY})\s+(?:(?:of|is|range|(?:in\s+)?between|from)\s+)?)?"
+    rf"(?:(?:in\s+)?between\s+|from\s+)?(?P<a>{_NUM})\s*(?P<ua>{_SAL_RANGE_UNIT})?\s*(?:to|and|-)\s*"
+    rf"(?P<b>{_NUM})\s*(?P<ub>{_SAL_RANGE_UNIT})?(?:\s+per annum)?(?:\s+{_SAL_KEY})?"
 )
 _SAL_DIR = re.compile(
     rf"(?:{_SAL_KEY}\s+(?:of\s+|is\s+|should be\s+)?)?{_DIR}{_NUM}\s*(\+|plus)?\s*{_LAKH}(?:\s+per annum)?"
@@ -404,11 +425,32 @@ def _is_max(word: str | None, tail: str | None = None) -> bool:
 
 
 def _salary(t: str, f: dict) -> str:
-    m = _SAL_RANGE.search(t)
-    if m:
-        a, b = sorted((float(m.group(1)), float(m.group(2))))
+    for pattern, conversion in (
+        (_SAL_MONTHLY_RANGE, lambda value, unit: round(value * 12 / 100, 2)),
+        (_SAL_RANGE, lambda value, unit: round(value * 12 / 100, 2)
+         if unit and unit.lower() in {"k", "thousand"} else value),
+    ):
+        m = pattern.search(t)
+        if not m:
+            continue
+        if pattern is _SAL_RANGE and not (m.group("key") or m.group("ua") or m.group("ub")):
+            continue
+        a, b = sorted((
+            conversion(float(m.group("a")), m.group("ua")),
+            conversion(float(m.group("b")), m.group("ub")),
+        ))
+        before = t[:m.start()]
+        negation = re.search(
+            r"\b(?:not(?!\s+only\b)|no|without|avoid(?:ing)?|exclude(?:d|ing)?|except|"
+            r"don\s+t\s+(?:want|need|show|include)|do not\s+(?:want|need|show|include))\s+"
+            r"(?:(?:jobs?|roles?|positions?|openings?|vacancies|with|for|the|any|salary|pay|package|ctc)\s+)*$",
+            before,
+        )
+        if negation:
+            f.setdefault("exclude_salary_ranges", []).append({"min": a, "max": b})
+            return t[:negation.start()] + " " + t[m.end():]
         f["min_salary"], f["max_salary"] = a, b
-        return t[: m.start()] + " " + t[m.end():]
+        return t[:m.start()] + " " + t[m.end():]
     for pattern, monthly in ((_SAL_MONTHLY, "k"), (_SAL_MONTHLY_RAW, "raw"), (_SAL_DIR, None), (_SAL_KEYNUM, "key")):
         m = pattern.search(t)
         if not m:
@@ -480,6 +522,143 @@ def _posted(t: str, f: dict) -> str:
     return t
 
 
+_ROLE_NEGATION = re.compile(
+    r"\b(?:but\s+)?(?:not(?!\s+only\b)|no|without|avoid(?:ing)?|exclude(?:d|ing)?|except|non|"
+    r"don\s+t\s+(?:want|need|show|include)|do not\s+(?:want|need|show|include)|not interested in)\s+"
+)
+_ROLE_NEGATION_BOUNDARY = re.compile(
+    r"\b(?:jobs?|roles?|positions?|openings?|vacancies|opportunities|but|however|instead|in|at|near|with|for)\b"
+)
+
+
+def _excluded_roles(t: str, f: dict, v: Vocab) -> str:
+    exclusions: list[str] = []
+    spans: list[tuple[int, int]] = []
+    negations = list(_ROLE_NEGATION.finditer(t))
+    for index, match in enumerate(negations):
+        tail_end = negations[index + 1].start() if index + 1 < len(negations) else len(t)
+        tail = t[match.end():tail_end]
+        skipped = re.match(r"(?:(?:a|an|the|only|any|all|in)\s+)+", tail)
+        phrase_start = skipped.end() if skipped else 0
+        phrase = tail[phrase_start:]
+        boundary = _ROLE_NEGATION_BOUNDARY.search(phrase)
+        role_text = phrase[:boundary.start()] if boundary else phrase
+        for pattern, replacement in ROLE_SYNONYMS:
+            role_text = pattern.sub(replacement, role_text)
+        role_words = []
+        for token in role_text.split():
+            if token in STOPWORDS or _NUMERIC.fullmatch(token):
+                continue
+            candidate = token if token in v.role_words else stem(token) if stem(token) in v.role_words else None
+            if candidate and candidate not in role_words:
+                role_words.append(candidate)
+        if not role_words:
+            continue
+        exclusion = " ".join(role_words)
+        if exclusion not in exclusions:
+            exclusions.append(exclusion)
+        end = match.end() + phrase_start + (boundary.start() if boundary else len(phrase))
+        spans.append((match.start(), end))
+    if not exclusions:
+        return t
+    f["exclude_role"] = list(dict.fromkeys([*f.get("exclude_role", []), *exclusions]))
+    for start, end in reversed(spans):
+        t = t[:start] + " " + t[end:]
+    return t
+
+
+_WORK_MODE_ALIASES = {
+    "remote": "Remote", "remotely": "Remote", "work from home": "Remote", "from home": "Remote",
+    "work from anywhere": "Remote", "wfh": "Remote",
+    "hybrid": "Hybrid", "on site": "On-site", "onsite": "On-site", "in office": "On-site",
+    "office": "On-site", "at the office": "On-site", "office based": "On-site", "work from office": "On-site",
+}
+_JOB_TYPE_ALIASES = {
+    "full time": "Full-time", "fulltime": "Full-time", "permanent": "Full-time",
+    "part time": "Part-time", "parttime": "Part-time",
+    "contract": "Contract", "contractual": "Contract", "freelance": "Contract", "temporary": "Contract",
+    "internship": "Internship", "intern": "Internship", "trainee": "Internship", "traineeship": "Internship",
+}
+_LEVEL_ALIASES = {
+    "senior": "Senior", "sr": "Senior", "junior": "Entry", "jr": "Entry", "entry": "Entry", "entry level": "Entry",
+    "mid level": "Mid", "intermediate": "Mid", "mid": "Mid", "lead": "Lead", "principal": "Lead", "staff": "Lead",
+}
+_EXCLUSION_GAP = re.compile(
+    r"[\s,]*(?:(?:and|or)\s+)?(?:(?:the|any|all|only|jobs?|roles?|positions?|openings?|vacancies|"
+    r"opportunities|type|mode|category|in|at|near|from|of|with|to|for|me|requiring|requires|required|"
+    r"using|need|needs)\s+)*"
+)
+
+
+def _excluded_facets(t: str, f: dict, v: Vocab) -> str:
+    aliases: dict[str, list[tuple[str, str]]] = {}
+
+    def add(alias: str, key: str, value: str) -> None:
+        aliases.setdefault(alias, []).append((key, value))
+
+    for alias, values in v.locations.items():
+        for value in values:
+            add(alias, "exclude_location", value)
+    for alias, value in v.skills.items():
+        add(alias, "exclude_skills", value)
+    for alias, value in v.categories.items():
+        add(alias, "exclude_category", value)
+    for alias, value in _WORK_MODE_ALIASES.items():
+        add(alias, "exclude_work_mode", value)
+    for alias, value in _JOB_TYPE_ALIASES.items():
+        add(alias, "exclude_job_type", value)
+    for alias, value in _LEVEL_ALIASES.items():
+        add(alias, "exclude_level", value)
+    if not aliases:
+        return t
+
+    alias_re = _alternation(list(aliases))
+    exclusions: dict[str, list[str]] = {}
+    spans: list[tuple[int, int]] = []
+    negations = list(_ROLE_NEGATION.finditer(t))
+    for index, negation in enumerate(negations):
+        tail_end = negations[index + 1].start() if index + 1 < len(negations) else len(t)
+        tail = t[negation.end():tail_end]
+        cursor = 0
+        matched: list[re.Match] = []
+        for match in alias_re.finditer(tail):
+            gap = tail[cursor:match.start()]
+            allowed = (
+                re.fullmatch(r"[\s,]*(?:(?:and|or)\s+)?[\s,]*", gap)
+                if matched else _EXCLUSION_GAP.fullmatch(gap)
+            )
+            if not allowed:
+                break
+            matched_alias = match.group(1)
+            if any(key == "exclude_skills" for key, _ in aliases[matched_alias]):
+                following = tail[match.end():]
+                role_terms = {
+                    token if token in v.role_words else stem(token)
+                    for token in following.split()
+                    if token not in STOPWORDS
+                } & v.role_words
+                if role_terms:
+                    break
+            matched.append(match)
+            cursor = match.end()
+        if not matched:
+            continue
+        for match in matched:
+            for key, value in aliases[match.group(1)]:
+                exclusions.setdefault(key, [])
+                if value not in exclusions[key]:
+                    exclusions[key].append(value)
+        spans.append((negation.start(), negation.end() + matched[-1].end()))
+
+    if not exclusions:
+        return t
+    for key, values in exclusions.items():
+        f[key] = list(dict.fromkeys([*f.get(key, []), *values]))
+    for start, end in reversed(spans):
+        t = t[:start] + " " + t[end:]
+    return t
+
+
 _SORTS = [
     (re.compile(r"\b(?:highest|best|top|high|most|better|maximum)\s+(?:paying|paid|salary|salaries|package|packages|pay)\b"
                 r"|\bsort(?:ed)?\s+by\s+(?:salary|pay)\b|\bwell paid\b|\bhigh salary\b"), "salary_desc"),
@@ -526,6 +705,23 @@ def _locations(t: str, f: dict, v: Vocab) -> str:
     t = v.location_re.sub(rep, t)
     if found:
         f["location"] = found
+    return t
+
+
+def _category(t: str, f: dict, v: Vocab) -> str:
+    if not v.categories:
+        return t
+    for match in v.category_re.finditer(t):
+        alias = match.group(1)
+        if len(alias.split()) == 1:
+            before, after = t[:match.start()], t[match.end():]
+            explicit = re.search(r"\b(?:category|sector|field|industry)\b", before[-24:] + after[:24])
+            job_context = re.search(r"\b(?:jobs?|roles?|positions?|openings?)\s+(?:in|for|from)\s+$", before)
+            followed_by_jobs = re.match(r"\s+(?:jobs?|roles?|positions?|openings?)\b", after)
+            if not (explicit or job_context or followed_by_jobs):
+                continue
+        f["category"] = v.categories[alias]
+        return t[:match.start()] + " " + t[match.end():]
     return t
 
 
@@ -609,6 +805,8 @@ def parse(text: str, vocab: Vocab | None = None, prepared: bool = False) -> Pars
     t = _salary(t, f)
     t = _experience(t, f)
     t = _posted(t, f)
+    t = _excluded_facets(t, f, v)
+    t = _excluded_roles(t, f, v)
     t = _locations(t, f, v)          # before sort, so "new delhi" is a place
     t = _first_of(t, f, "sort", _SORTS)
     t = _first_of(t, f, "work_mode", WORK_MODES)
@@ -616,5 +814,6 @@ def parse(text: str, vocab: Vocab | None = None, prepared: bool = False) -> Pars
     t = _first_of(t, f, "level", LEVEL_WORDS)
     t = _company(t, f, v)
     t = _skills(t, f, v)
+    t = _category(t, f, v)
     _role(t, f, v, res)
     return res

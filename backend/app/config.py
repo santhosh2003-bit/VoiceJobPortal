@@ -46,9 +46,13 @@ WISPR_TIMEOUT_SECS = float(os.environ.get("WISPR_TIMEOUT_SECS", "30"))
 
 # Resume generation (Cohere + local MiKTeX/pdflatex compiler).
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
-COHERE_MODEL = os.environ.get("COHERE_MODEL", "command-a-plus-05-2026").strip()
+COHERE_MODEL = os.environ.get("COHERE_MODEL", "command-a-03-2025").strip()
 PDFLATEX_PATH = os.environ.get("PDFLATEX_PATH", "").strip()
 RESUME_DIR = Path(os.environ.get("VOICEHIRE_RESUME_DIR", DATA_DIR / "resumes"))
+CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
+CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY", "").strip()
+CLOUDINARY_API_SECRET = os.environ.get("CLOUDINARY_API_SECRET", "").strip()
+CLOUDINARY_ENABLED = all((CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET))
 
 # Seeded so the app can be tried straight away.
 DEMO_USER = {"name": "Demo User", "email": "demo@voicehire.dev", "password": "Demo@123"}

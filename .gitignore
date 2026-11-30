@@ -9,6 +9,10 @@ mobile/ios/
 mobile/.env.local
 backend/data/
 backend/.env
+.env
+.venv/
+venv/
+mobile/local.properties
 __pycache__/
 *.pyc
 .pytest_cache/

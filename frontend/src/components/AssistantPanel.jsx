@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { AlertCircle, AudioLines, Mic, Send, Settings2, Sparkles, X } from 'lucide-react'
+import { AlertCircle, AudioLines, Mic, Send, Settings2, Sparkles, Volume2, X } from 'lucide-react'
 import VoiceOrb from './VoiceOrb'
 import { cn, filterChips, isDetected } from '../lib/format'
 
@@ -68,18 +68,46 @@ function Settings({ va }) {
             </select>
           </div>
           <div>
-            <span className="field-label text-slate-400">Reading speed</span>
+            <span className="field-label text-slate-400">Speaking pace</span>
             <select className={darkSelect} value={va.tts.rate} onChange={(e) => va.tts.chooseRate(Number(e.target.value))}>
-              {[0.85, 1, 1.15, 1.3].map((r) => <option key={r} value={r}>{r === 1 ? 'Normal' : `${r}x`}</option>)}
+              {[[0.85, 'Relaxed'], [0.95, 'Professional'], [1, 'Natural'], [1.15, 'Brisk'], [1.3, 'Fast']].map(([r, label]) => (
+                <option key={r} value={r}>{label}</option>
+              ))}
             </select>
           </div>
         </div>
-        {va.tts.supported && va.tts.voices.length > 0 && (
+        {va.tts.supported && (
           <div>
-            <span className="field-label text-slate-400">Assistant voice</span>
-            <select className={darkSelect} value={va.tts.voice?.voiceURI || ''} onChange={(e) => va.tts.chooseVoice(e.target.value)}>
-              {va.tts.voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>)}
-            </select>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="field-label mb-0 text-slate-400">Spoken voice</span>
+              <button
+                type="button"
+                onClick={() => va.tts.preview()}
+                disabled={!va.tts.voice}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-violet-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Preview selected voice"
+              >
+                <Volume2 className="h-3.5 w-3.5" /> Preview
+              </button>
+            </div>
+            {va.tts.voices.length > 0 ? (
+              <>
+                <select
+                  className={darkSelect}
+                  value={va.tts.selectedVoiceURI}
+                  onChange={(e) => va.tts.chooseVoice(e.target.value)}
+                  aria-label="Choose assistant voice"
+                >
+                  <option value="">Recommended voice</option>
+                  {va.tts.voices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>{v.name} — {v.lang}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-400">Choose from English voices installed in your browser or device.</p>
+              </>
+            ) : (
+              <p className="text-xs text-slate-400" role="status">No English voices are available yet. Check your browser or device voice settings.</p>
+            )}
           </div>
         )}
         <Toggle checked={va.handsFree} onChange={va.setHandsFree} label="Hands-free conversation" hint="Listen again automatically after each answer" />
@@ -174,8 +202,8 @@ export default function AssistantPanel({ va, isDesktop }) {
               <AudioLines className="h-5 w-5 text-violet-300" />
               <div>
                 <h2 className="text-sm font-bold">Voice job assistant</h2>
-                <p className="text-[11px] text-slate-400">
-                  Speech by {va.engine === 'wispr' ? 'Wispr Flow' : 'browser recognition'}
+                <p className="max-w-[245px] truncate text-[11px] text-slate-400" title={`Listening with ${va.engine === 'wispr' ? 'Wispr Flow' : 'browser'}; speaking with ${va.tts.voice?.name || 'recommended voice'}`}>
+                  Listening with {va.engine === 'wispr' ? 'Wispr Flow' : 'browser'} · Speaking with {va.tts.voice?.name || 'recommended voice'}
                 </p>
               </div>
             </div>

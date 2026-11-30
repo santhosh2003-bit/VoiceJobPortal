@@ -1,4 +1,4 @@
-"""Text normalisation shared by the seeder, the search and the voice parser.
+"""Text normalisation shared by search and the voice parser.
 
 Speech-to-text and people type the same thing many ways ("Node.js", "node js",
 "C#", "c sharp"). Everything goes through `normalize` so the stored search text

@@ -296,6 +296,7 @@ def rank_jobs(conn: Any, user_id: int, jobs: list[dict], query_scores: dict[int,
         tfidf = profile_similarity.get(int(job["id"]), 0.0)
         content = 0.4 * features[0] + 0.2 * features[1] + 0.4 * tfidf
         learned = _sigmoid(sum(w * x for w, x in zip(weights, features))) if weights else 0.5
+        negative_similarity = max(features[3], features[5], features[7], features[9])
         job["user_feedback"] = ratings.get(int(job["id"]), 0)
         if model["trained"]:
             job["recommendation_reason"] = "Ranked using your explicit job feedback"
@@ -303,12 +304,15 @@ def rank_jobs(conn: Any, user_id: int, jobs: list[dict], query_scores: dict[int,
             matches = len(profile[0] & {normalize(s).strip() for s in job.get("skills", [])})
             job["recommendation_reason"] = (f"Matches {matches} skill{'s' if matches != 1 else ''} in your resume profile"
                                              if matches else "Description matches your resume experience and projects")
+        elif negative_similarity > 0:
+            job["recommendation_reason"] = "Ranked lower because it resembles a job you marked not for you"
         elif any(_jaccard({normalize(s).strip() for s in job.get("skills", [])}, item.get("skills", set())) > 0
                  for item in positive):
             job["recommendation_reason"] = "Similar to jobs you marked as a good fit"
         else:
             job["recommendation_reason"] = "Ranked by your search filters"
-        job["_personal_rank"] = (content * 1.5) + ((learned - 0.5) * 1.5 if model["trained"] else 0.0)
+        preference_adjustment = (learned - 0.5) * 1.5 if model["trained"] else -1.5 * negative_similarity
+        job["_personal_rank"] = content * 1.5 + preference_adjustment
         job["_query_rank"] = query_scores.get(int(job["id"]), 0.0)
         enriched.append(job)
     return enriched

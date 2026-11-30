@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS generated_resumes (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     filename     TEXT NOT NULL,
+    cloudinary_public_id TEXT,
+    cloudinary_resource_type TEXT,
+    cloudinary_url TEXT,
     generated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, job_id)
 );
@@ -124,7 +127,9 @@ class PostgresConnection:
         sql = sql.replace("j.location COLLATE NOCASE IN", "LOWER(j.location) IN")
         sql = sql.replace("s.skill = ? COLLATE NOCASE", "LOWER(s.skill) = LOWER(?)")
         sql = sql.replace("c.name = ? COLLATE NOCASE", "LOWER(c.name) = LOWER(?)")
-        sql = sql.replace("INSERT OR IGNORE INTO", "INSERT INTO").replace(") VALUES (?, ?)", ") VALUES (?, ?) ON CONFLICT DO NOTHING")
+        if sql.lstrip().upper().startswith("INSERT OR IGNORE INTO"):
+            sql = sql.replace("INSERT OR IGNORE INTO", "INSERT INTO", 1)
+            sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
         return sql.replace("?", "%s").replace(" COLLATE NOCASE", "")
 
     def execute(self, sql: str, params: Any = ()):
@@ -134,7 +139,9 @@ class PostgresConnection:
 
     def executemany(self, sql: str, params: Any):
         cur = self.raw.cursor()
-        cur.executemany(self._sql(sql), params)
+        from psycopg2.extras import execute_batch
+
+        execute_batch(cur, self._sql(sql), params, page_size=100)
         return cur
 
     def executescript(self, sql: str) -> None:
@@ -185,6 +192,15 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE applications ADD COLUMN resume_id INTEGER")
         if DATABASE_URL:
             conn.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_id INTEGER")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_public_id TEXT")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_resource_type TEXT")
+            conn.execute("ALTER TABLE generated_resumes ADD COLUMN IF NOT EXISTS cloudinary_url TEXT")
+        else:
+            columns = conn.execute("PRAGMA table_info(generated_resumes)").fetchall()
+            existing = {row["name"] for row in columns}
+            for name in ("cloudinary_public_id", "cloudinary_resource_type", "cloudinary_url"):
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE generated_resumes ADD COLUMN {name} TEXT")
         conn.commit()
     finally:
         conn.close()

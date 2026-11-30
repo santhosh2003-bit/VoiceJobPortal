@@ -14,9 +14,16 @@ LEVELS = ["Internship", "Entry", "Mid", "Senior", "Lead"]
 SORTS = ["relevance", "latest", "salary_desc", "salary_asc"]
 
 FILTER_KEYS = (
-    "q", "role", "category", "location", "work_mode", "job_type", "level", "experience",
-    "experience_max", "min_salary", "max_salary", "skills", "company", "posted_within", "sort",
+    "q", "role", "exclude_role", "category", "exclude_category", "location", "exclude_location",
+    "work_mode", "exclude_work_mode", "job_type", "exclude_job_type", "level", "exclude_level",
+    "experience", "experience_max", "min_salary", "max_salary", "exclude_salary_ranges",
+    "skills", "exclude_skills", "company", "posted_within", "sort",
 )
+
+ROLE_EXCLUSION_ALIASES = {
+    "development": ("development", "developer"),
+    "developer": ("developer", "development"),
+}
 
 _BASE_SELECT = """
 SELECT j.*, c.name AS company, c.brand_color, c.industry, c.size AS company_size,
@@ -52,16 +59,25 @@ def clean_filters(raw: dict | None) -> dict:
         val = raw.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()[:80]
-    for key in ("location", "skills"):
+    for key in ("location", "skills", "exclude_location", "exclude_skills", "exclude_category"):
         vals = _as_list(raw.get(key))[:8]
         if vals:
-            out[key] = vals
-    if raw.get("work_mode") in WORK_MODES:
-        out["work_mode"] = raw["work_mode"]
-    if raw.get("job_type") in JOB_TYPES:
-        out["job_type"] = raw["job_type"]
-    if raw.get("level") in LEVELS:
-        out["level"] = raw["level"]
+            out[key] = [value[:80] for value in dict.fromkeys(vals)]
+    excluded_roles = [value[:80] for value in _as_list(raw.get("exclude_role"))[:8]]
+    if excluded_roles:
+        out["exclude_role"] = excluded_roles
+    for key, choices in (
+        ("work_mode", WORK_MODES), ("exclude_work_mode", WORK_MODES),
+        ("job_type", JOB_TYPES), ("exclude_job_type", JOB_TYPES),
+        ("level", LEVELS), ("exclude_level", LEVELS),
+    ):
+        value = raw.get(key)
+        if key.startswith("exclude_"):
+            values = [value for value in _as_list(value) if value in choices]
+            if values:
+                out[key] = list(dict.fromkeys(values))[:8]
+        elif value in choices:
+            out[key] = value
     for key, hi in (("experience", 40), ("experience_max", 40), ("min_salary", 500), ("max_salary", 500)):
         val = _as_float(raw.get(key), 0, hi)
         if val is not None:
@@ -71,6 +87,16 @@ def clean_filters(raw: dict | None) -> dict:
     posted = _as_float(raw.get("posted_within"), 1, 365)
     if posted is not None:
         out["posted_within"] = int(posted)
+    ranges = []
+    for value in raw.get("exclude_salary_ranges", [])[:8] if isinstance(raw.get("exclude_salary_ranges"), list) else []:
+        if not isinstance(value, dict):
+            continue
+        lo = _as_float(value.get("min"), 0, 500)
+        hi = _as_float(value.get("max"), 0, 500)
+        if lo is not None and hi is not None:
+            ranges.append({"min": min(lo, hi), "max": max(lo, hi)})
+    if ranges:
+        out["exclude_salary_ranges"] = ranges
     if raw.get("sort") in SORTS and raw.get("sort") != "relevance":
         out["sort"] = raw["sort"]
     ids = raw.get("ids")
@@ -84,19 +110,40 @@ def _where(f: dict) -> tuple[list[str], list[Any]]:
     for tok in search_tokens(f.get("role")):
         where.append("j.role_text LIKE ?")
         params.append(f"% {tok}%")
+    for role in f.get("exclude_role", []):
+        groups = []
+        for tok in search_tokens(role):
+            aliases = ROLE_EXCLUSION_ALIASES.get(tok, (tok,))
+            groups.append("(" + " OR ".join("j.role_text LIKE ?" for _ in aliases) + ")")
+            params.extend(f"% {alias}%" for alias in aliases)
+        if groups:
+            where.append("NOT (" + " AND ".join(groups) + ")")
     for tok in search_tokens(f.get("q")):
         where.append("j.search_text LIKE ?")
         params.append(f"% {tok}%")
     if f.get("category"):
         where.append("j.category = ?")
         params.append(f["category"])
+    if f.get("exclude_category"):
+        where.append(f"j.category COLLATE NOCASE NOT IN ({','.join('?' * len(f['exclude_category']))})")
+        params.extend(f["exclude_category"])
     if f.get("location"):
         where.append(f"j.location COLLATE NOCASE IN ({','.join('?' * len(f['location']))})")
         params.extend(f["location"])
+    if f.get("exclude_location"):
+        where.append(f"j.location COLLATE NOCASE NOT IN ({','.join('?' * len(f['exclude_location']))})")
+        params.extend(f["exclude_location"])
     for key in ("work_mode", "job_type", "level"):
         if f.get(key):
             where.append(f"j.{key} = ?")
             params.append(f[key])
+    for key, column in (
+        ("exclude_work_mode", "work_mode"), ("exclude_job_type", "job_type"), ("exclude_level", "level"),
+    ):
+        values = f.get(key, [])
+        if values:
+            where.append(f"j.{column} NOT IN ({','.join('?' * len(values))})")
+            params.extend(values)
     if f.get("experience") is not None:
         lo = f["experience"]
         hi = f.get("experience_max", lo)
@@ -108,9 +155,17 @@ def _where(f: dict) -> tuple[list[str], list[Any]]:
     if f.get("max_salary") is not None:
         where.append("j.salary_min <= ?")
         params.append(f["max_salary"])
+    for salary_range in f.get("exclude_salary_ranges", []):
+        where.append("NOT (j.salary_max >= ? AND j.salary_min <= ?)")
+        params.extend([salary_range["min"], salary_range["max"]])
     for skill in f.get("skills", []):
         where.append(
             "EXISTS (SELECT 1 FROM job_skills s WHERE s.job_id = j.id AND s.skill = ? COLLATE NOCASE)"
+        )
+        params.append(skill)
+    for skill in f.get("exclude_skills", []):
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM job_skills s WHERE s.job_id = j.id AND s.skill = ? COLLATE NOCASE)"
         )
         params.append(skill)
     if f.get("company"):
@@ -227,8 +282,30 @@ def _relevance(job: dict, f: dict) -> float:
 
 
 # ------------------------------------------------------------------ queries
-def search_jobs(conn: sqlite3.Connection, f: dict, user_id: int, limit: int = 100) -> tuple[int, list[dict]]:
+def search_jobs(
+    conn: sqlite3.Connection,
+    f: dict,
+    user_id: int,
+    limit: int = 100,
+    *,
+    exclude_ids: list[int] | None = None,
+    exclude_disliked: bool = True,
+) -> tuple[int, list[dict]]:
     where, params = _where(f)
+    if exclude_ids:
+        ids = list(dict.fromkeys(int(job_id) for job_id in exclude_ids))[:200]
+        where.append(f"j.id NOT IN ({','.join('?' for _ in ids)})")
+        params.extend(ids)
+    if exclude_disliked:
+        disliked_ids = [
+            int(row["job_id"])
+            for row in conn.execute(
+                "SELECT job_id FROM job_feedback WHERE user_id = ? AND rating = -1", (user_id,)
+            )
+        ]
+        if disliked_ids:
+            where.append(f"j.id NOT IN ({','.join('?' for _ in disliked_ids)})")
+            params.extend(disliked_ids)
     rows = conn.execute(_BASE_SELECT + " WHERE " + " AND ".join(where), [user_id, *params]).fetchall()
     skills = _skills_for(conn, [r["id"] for r in rows])
     jobs = [_summary(r, skills.get(r["id"], [])) for r in rows]
@@ -257,7 +334,7 @@ def search_jobs(conn: sqlite3.Connection, f: dict, user_id: int, limit: int = 10
 def jobs_by_ids(conn: sqlite3.Connection, ids: list[int], user_id: int) -> list[dict]:
     if not ids:
         return []
-    _, jobs = search_jobs(conn, {"ids": ids}, user_id, limit=len(ids))
+    _, jobs = search_jobs(conn, {"ids": ids}, user_id, limit=len(ids), exclude_disliked=False)
     order = {jid: i for i, jid in enumerate(ids)}
     return sorted(jobs, key=lambda j: order.get(j["id"], 1_000))
 

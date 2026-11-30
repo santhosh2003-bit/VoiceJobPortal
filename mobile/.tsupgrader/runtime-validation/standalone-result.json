@@ -1,0 +1,101 @@
+{
+  "planHash": "ff051b2a78cd589f71b6226d6c2b27cb02ad83e28626baae678477671a0e4b70",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-11-28T20:31:04.1804395Z",
+  "retryCount": 0,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm notice run voicehire-mobile@1.0.0 test\r\nnpm notice run node --test\r\n\u25B6 voice page command routing\r\n  \u2714 routes \u0022read my applications\u0022 to the page that can perform the action (2.8285ms)\r\n  \u2714 routes \u0022tell me about my applied jobs\u0022 to the page that can perform the action (0.3026ms)\r\n  \u2714 routes \u0022save my profile\u0022 to the page that can perform the action (0.2373ms)\r\n  \u2714 routes \u0022read my profile\u0022 to the page that can perform the action (0.4369ms)\r\n  \u2714 routes \u0022update my full name to Ada Lovelace\u0022 to the page that can perform the action (1.0376ms)\r\n  \u2714 routes \u0022update my profile\u0022 to the page that can perform the action (0.27ms)\r\n  \u2714 routes \u0022I would like to update my profile\u0022 to the page that can perform the action (0.1411ms)\r\n  \u2714 routes \u0022how many applications do I have\u0022 to the page that can perform the action (0.1575ms)\r\n  \u2714 routes \u0022refresh my applications\u0022 to the page that can perform the action (0.1343ms)\r\n  \u2714 routes \u0022what is the status of my first application\u0022 to the page that can perform the action (0.1748ms)\r\n  \u2714 routes \u0022show my saved resumes\u0022 to the page that can perform the action (0.7083ms)\r\n  \u2714 routes \u0022download the first saved resume\u0022 to the page that can perform the action (0.2534ms)\r\n  \u2714 backs through visited tabs before falling back to Find jobs (0.1542ms)\r\n  \u2714 recognizes the \u0022go to Applied\u0022 page label (0.4318ms)\r\n  \u2714 recognizes the \u0022open Profile\u0022 page label (0.1604ms)\r\n  \u2714 recognizes the \u0022show My resumes\u0022 page label (0.0635ms)\r\n  \u2714 recognizes the \u0022open Find jobs\u0022 page label (0.1953ms)\r\n  \u2714 does not mistake a job search request for page navigation (0.1655ms)\r\n  \u2714 distinguishes job searches from unrelated app requests (1.0769ms)\r\n  \u2714 maps profile field aliases and keeps the spoken value (1.0464ms)\r\n  \u2714 asks for a missing profile value and resolves the currently focused field (0.2957ms)\r\n  \u2714 parses application list, refresh, count, and selected status requests (1.2711ms)\r\n  \u2714 recognizes explicit profile save and discard commands (0.1731ms)\r\n  \u2714 only treats recognized speech near the current TTS position as assistant echo (0.5351ms)\r\n\u2714 voice page command routing (15.2091ms)\r\n\u2139 tests 24\r\n\u2139 suites 1\r\n\u2139 pass 24\r\n\u2139 fail 0\r\n\u2139 cancelled 0\r\n\u2139 skipped 0\r\n\u2139 todo 0\r\n\u2139 duration_ms 457.5898\r\n",
+        "durationMs": 1024,
+        "testResults": {
+          "testFramework": "unknown",
+          "runnerDetectedFrom": "none",
+          "testsTotal": 0,
+          "testsPassed": 0,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": true
+        }
+      },
+      {
+        "name": "android-javascript-bundle",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm notice run voicehire-mobile@1.0.0 npx\r\nnpm notice run ^\u0022expo^\u0022 export --platform android\r\nenv: load .env.local\r\nenv: export EXPO_PUBLIC_API_URL\r\nStarting Metro Bundler\r\n\r\nAndroid Bundled 7494ms index.js (881 modules)\r\n\r\n\u203A Assets (17):\r\nnode_modules\\@react-navigation\\elements\\lib\\module\\assets\\back-icon-mask.png (653B)\r\nnode_modules\\@react-navigation\\elements\\lib\\module\\assets\\back-icon.png (4 variations | 152B)\r\nnode_modules\\@react-navigation\\elements\\lib\\module\\assets\\clear-icon.png (4 variations | 425B)\r\nnode_modules\\@react-navigation\\elements\\lib\\module\\assets\\close-icon.png (4 variations | 235B)\r\nnode_modules\\@react-navigation\\elements\\lib\\module\\assets\\search-icon.png (4 variations | 599B)\r\n\r\n\u203A android bundles (1):\r\n_expo/static/js/android/index-3fdec3023e0d1c8fceac1626fda8c308.hbc (2.2MB)\r\n\r\n\u203A Files (1):\r\nmetadata.json (1.2KB)\r\n\r\nExported: dist\r\n",
+        "durationMs": 11422
+      },
+      {
+        "name": "android-debug-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "Configuration on demand is an incubating feature.\r\n\u003E Task :gradle-plugin:settings-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :gradle-plugin:shared:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :gradle-plugin:settings-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :gradle-plugin:settings-plugin:processResources UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:processResources UP-TO-DATE\r\n\u003E Task :gradle-plugin:shared:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:compileJava NO-SOURCE\r\n\u003E Task :gradle-plugin:shared:compileJava NO-SOURCE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:processResources NO-SOURCE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:classes UP-TO-DATE\r\n\u003E Task :gradle-plugin:shared:processResources NO-SOURCE\r\n\u003E Task :gradle-plugin:shared:classes UP-TO-DATE\r\n\u003E Task :gradle-plugin:shared:jar UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin-shared:jar UP-TO-DATE\r\n\u003E Task :gradle-plugin:settings-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :gradle-plugin:settings-plugin:compileJava NO-SOURCE\r\n\u003E Task :gradle-plugin:settings-plugin:classes UP-TO-DATE\r\n\u003E Task :gradle-plugin:settings-plugin:jar UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:compileJava NO-SOURCE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:classes UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-settings-plugin:jar UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-module-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-module-gradle-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:compileJava NO-SOURCE\r\n\u003E Task :expo-module-gradle-plugin:processResources UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:compileJava NO-SOURCE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:compileJava NO-SOURCE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:processResources UP-TO-DATE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:pluginDescriptors UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:processResources UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:classes UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:classes UP-TO-DATE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:processResources UP-TO-DATE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:classes UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-autolinking-plugin:jar UP-TO-DATE\r\n\u003E Task :expo-gradle-plugin:expo-max-sdk-override-plugin:jar UP-TO-DATE\r\n\u003E Task :gradle-plugin:react-native-gradle-plugin:jar UP-TO-DATE\r\n\u003E Task :expo-module-gradle-plugin:compileKotlin UP-TO-DATE\r\n\u003E Task :expo-module-gradle-plugin:compileJava NO-SOURCE\r\n\u003E Task :expo-module-gradle-plugin:classes UP-TO-DATE\r\n\u003E Task :expo-module-gradle-plugin:jar UP-TO-DATE\r\n\r\n\u2026[truncated]",
+        "durationMs": 7853
+      }
+    ],
+    "executions": [
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "test"
+        ],
+        "cwd": "D:\\Projects\\VoiceJobPortal\\VoiceJobPortal\\mobile",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "android-javascript-bundle",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npx.CMD",
+        "args": [
+          "expo",
+          "export",
+          "--platform",
+          "android"
+        ],
+        "cwd": "D:\\Projects\\VoiceJobPortal\\VoiceJobPortal\\mobile",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "android-debug-build",
+        "resolvedExecutable": "C:\\windows\\system32\\cmd.exe",
+        "args": [
+          "/d",
+          "/s",
+          "/c",
+          "gradlew.bat app:assembleDebug -x lint -x test --configure-on-demand --build-cache -PreactNativeArchitectures=arm64-v8a"
+        ],
+        "cwd": "D:\\Projects\\VoiceJobPortal\\VoiceJobPortal\\mobile\\android",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      }
+    ]
+  }
+}

@@ -6,13 +6,14 @@ Docs:                            http://127.0.0.1:8000/docs
 from __future__ import annotations
 
 import re
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -22,7 +23,6 @@ from . import jobs as repo
 from .config import CORS_ORIGINS, FRONTEND_DIST
 from .db import connect, get_db, init_db
 from .security import create_token, decode_token, hash_password, verify_password
-from .seed import seed
 
 
 @asynccontextmanager
@@ -30,7 +30,6 @@ async def lifespan(_: FastAPI):
     init_db()
     conn = connect()
     try:
-        seed(conn)
         nlp.refresh_vocab(conn)
         stt.refresh_dictionary(conn)
     finally:
@@ -65,11 +64,19 @@ class LoginIn(BaseModel):
     password: str = Field(..., max_length=128)
 
 
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(..., max_length=500)
+
 class AssistantIn(BaseModel):
     text: str = Field(..., max_length=500, description="What the user said (speech-to-text result)")
     filters: dict[str, Any] | None = Field(None, description="Filters currently applied in the UI")
     result_ids: list[int] = Field(default_factory=list, max_length=200, description="Job ids in on-screen order")
     current_job_id: int | None = Field(None, description="Job open in the detail panel, if any")
+    history: list[ConversationTurn] = Field(
+        default_factory=list, max_length=12,
+        description="Recent user and assistant turns used to resolve short follow-up replies",
+    )
     voice: bool = Field(False, description="Whether this request came from speech input")
 
 
@@ -173,16 +180,24 @@ def meta(_: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get
 def list_jobs(
     q: str | None = Query(None, description="Keyword: title, company, category or skill"),
     role: str | None = Query(None, description="Role words matched against title and category"),
+    exclude_role: str | None = Query(None, description="Comma-separated role terms to exclude"),
     category: str | None = None,
+    exclude_category: str | None = Query(None, description="Comma-separated categories to exclude"),
     location: str | None = Query(None, description="Comma-separated cities"),
+    exclude_location: str | None = Query(None, description="Comma-separated cities to exclude"),
     work_mode: str | None = Query(None, description="On-site, Hybrid or Remote"),
+    exclude_work_mode: str | None = Query(None, description="Comma-separated work modes to exclude"),
     job_type: str | None = Query(None, description="Full-time, Part-time, Contract or Internship"),
+    exclude_job_type: str | None = Query(None, description="Comma-separated job types to exclude"),
     level: str | None = None,
+    exclude_level: str | None = Query(None, description="Comma-separated seniority levels to exclude"),
     experience: float | None = Query(None, ge=0, le=40, description="Years of experience the candidate has"),
     experience_max: float | None = Query(None, ge=0, le=40),
     min_salary: float | None = Query(None, ge=0, le=500, description="Lakhs per annum"),
     max_salary: float | None = Query(None, ge=0, le=500),
+    exclude_salary_ranges: str | None = Query(None, description="JSON array of salary ranges to exclude"),
     skills: str | None = Query(None, description="Comma-separated skills (all must match)"),
+    exclude_skills: str | None = Query(None, description="Comma-separated skills to exclude"),
     company: str | None = None,
     posted_within: int | None = Query(None, ge=1, le=365, description="Days"),
     sort: str | None = Query(None, description="relevance, latest, salary_desc or salary_asc"),
@@ -190,10 +205,21 @@ def list_jobs(
     user: dict = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    try:
+        salary_ranges = json.loads(exclude_salary_ranges) if exclude_salary_ranges else None
+    except json.JSONDecodeError:
+        raise HTTPException(422, "exclude_salary_ranges must be a JSON array") from None
+    if salary_ranges is not None and not isinstance(salary_ranges, list):
+        raise HTTPException(422, "exclude_salary_ranges must be a JSON array")
     f = repo.clean_filters(dict(
-        q=q, role=role, category=category, location=location, work_mode=work_mode, job_type=job_type,
+        q=q, role=role, exclude_role=exclude_role, category=category, exclude_category=exclude_category,
+        location=location, exclude_location=exclude_location, work_mode=work_mode,
+        exclude_work_mode=exclude_work_mode, job_type=job_type, exclude_job_type=exclude_job_type,
+        exclude_level=exclude_level,
         level=level, experience=experience, experience_max=experience_max, min_salary=min_salary,
-        max_salary=max_salary, skills=skills, company=company, posted_within=posted_within, sort=sort,
+        max_salary=max_salary, exclude_salary_ranges=salary_ranges, skills=skills,
+        exclude_skills=exclude_skills, company=company,
+        posted_within=posted_within, sort=sort,
     ))
     total, found = repo.search_jobs(conn, f, user["id"], limit)
     return {"total": total, "jobs": found, "filters": f}
@@ -257,10 +283,13 @@ def generate_job_resume(job_id: int, user: dict = Depends(current_user),
     try:
         path, filename, resume_id = resume_service.generate(conn, user, job_id)
     except ValueError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(409, str(exc)) from None
     except LookupError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(404, str(exc)) from None
     except RuntimeError as exc:
+        print(f"Error generating resume for user {user['id']} and job {job_id}: {exc}",flush=True)
         raise HTTPException(503, str(exc)) from None
     return FileResponse(path, media_type="application/pdf", filename=filename,
                         headers={"X-Resume-Id": str(resume_id)})
@@ -274,19 +303,31 @@ def saved_resumes(user: dict = Depends(current_user), conn: sqlite3.Connection =
 
 @app.get("/api/resumes/{resume_id}/download", tags=["resume"])
 def download_saved_resume(resume_id: int, user: dict = Depends(current_user),
-                          conn: sqlite3.Connection = Depends(get_db)) -> FileResponse:
-    saved = resume_service.saved_file(conn, user, resume_id)
+                          conn: sqlite3.Connection = Depends(get_db)) -> Response:
+    try:
+        saved = resume_service.saved_file(conn, user, resume_id)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
     if not saved:
         raise HTTPException(404, "Saved resume not found.")
-    path, filename = saved
-    return FileResponse(path, media_type="application/pdf", filename=filename)
+    path_or_content, filename = saved
+    if isinstance(path_or_content, bytes):
+        return Response(
+            content=path_or_content,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return FileResponse(path_or_content, media_type="application/pdf", filename=filename)
 
 
 # ------------------------------------------------------------ voice assistant
 @app.post("/api/assistant", tags=["assistant"])
 def ask_assistant(body: AssistantIn, user: dict = Depends(current_user),
                   conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    return assistant.handle(conn, user, body.text, body.filters, body.result_ids, body.current_job_id, body.voice)
+    history = [turn.model_dump() for turn in body.history]
+    return assistant.handle(
+        conn, user, body.text, body.filters, body.result_ids, body.current_job_id, body.voice, history
+    )
 
 
 @app.get("/api/voice/config", tags=["voice"])

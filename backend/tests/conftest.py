@@ -19,7 +19,16 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 @pytest.fixture(scope="session")
 def client():
+    from app.db import connect, init_db
     from app.main import app
+    from tests.seed_support import seed
+
+    init_db()
+    conn = connect()
+    try:
+        seed(conn)
+    finally:
+        conn.close()
 
     with TestClient(app) as c:
         yield c
