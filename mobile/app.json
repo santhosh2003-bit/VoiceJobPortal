@@ -10,26 +10,42 @@
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "VoiceHire uses the microphone for hands-free commands while open, voice job searches, and resume dictation. Pause Hands-free to stop continuous listening.",
-        "NSSpeechRecognitionUsageDescription": "VoiceHire transcribes hands-free commands, voice searches, and resume dictation while the app is open."
+        "NSMicrophoneUsageDescription": "Allow VoiceHire to listen for hands-free commands while open, search jobs, and dictate resume details.",
+        "NSSpeechRecognitionUsageDescription": "Allow VoiceHire to transcribe hands-free commands, voice searches, and resume dictation."
       }
     },
     "android": {
       "package": "com.voicehire.mobile",
       "usesCleartextTraffic": true,
-      "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "INTERNET"]
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "INTERNET",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "plugins": [
       "./plugins/withBackendHttp",
       "./plugins/withCmakeVersion",
       "./plugins/withVoiceAudioSession",
       "./plugins/withAndroidSpeechAec",
-      ["expo-speech-recognition", {
-        "microphonePermission": "Allow VoiceHire to listen for hands-free commands while open, search jobs, and dictate resume details.",
-        "speechRecognitionPermission": "Allow VoiceHire to transcribe hands-free commands, voice searches, and resume dictation.",
-        "androidSpeechServicePackages": ["com.google.android.as"]
-      }],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow VoiceHire to listen for hands-free commands while open, search jobs, and dictate resume details.",
+          "speechRecognitionPermission": "Allow VoiceHire to transcribe hands-free commands, voice searches, and resume dictation.",
+          "androidSpeechServicePackages": [
+            "com.google.android.as"
+          ]
+        }
+      ],
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bab8bf29-7e03-4a5f-bb36-1f3f156794d6"
+      }
+    }
   }
 }

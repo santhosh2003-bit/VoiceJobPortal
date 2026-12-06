@@ -148,7 +148,7 @@ The native Expo app in `mobile/` shares the FastAPI backend, accounts, and job d
 ### Android setup on Windows
 
 1. Install Node.js 24.3 or newer, JDK 17, and Android Studio.
-2. In Android Studio > **SDK Manager**, install Android SDK Platform 37, Android SDK Build-Tools, Platform-Tools, an Android Emulator (if using an emulator), Android NDK 27.1.12297006, and **CMake 4.1.2**. The project config pins CMake to 4.1.2.
+2. In Android Studio > **SDK Manager**, install Android SDK Platform 37, Android SDK Build-Tools, Platform-Tools, an Android Emulator (if using an emulator), Android NDK 27.1.12297006, and **CMake 4.1.2**. The project config pins CMake to 4.1.2. EAS Android builds install that CMake version with the pre-install hook before Gradle runs.
 3. Start the backend using the API steps in [Quick start](#quick-start-windows-web-app). Keep the API running.
 4. In a second terminal:
 

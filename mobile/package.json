@@ -8,6 +8,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "test": "node --test",
+    "eas-build-pre-install": "node scripts/install-android-cmake.js",
     "postinstall": "node scripts/patch-speech-recognition.js"
   },
   "dependencies": {

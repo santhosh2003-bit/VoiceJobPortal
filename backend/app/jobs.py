@@ -17,7 +17,7 @@ FILTER_KEYS = (
     "q", "role", "exclude_role", "category", "exclude_category", "location", "exclude_location",
     "work_mode", "exclude_work_mode", "job_type", "exclude_job_type", "level", "exclude_level",
     "experience", "experience_max", "min_salary", "max_salary", "exclude_salary_ranges",
-    "skills", "exclude_skills", "company", "posted_within", "sort",
+    "skills", "exclude_skills", "company", "posted_within", "sort", "duty", "exclude_duty",
 )
 
 ROLE_EXCLUSION_ALIASES = {
@@ -59,7 +59,7 @@ def clean_filters(raw: dict | None) -> dict:
         val = raw.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()[:80]
-    for key in ("location", "skills", "exclude_location", "exclude_skills", "exclude_category"):
+    for key in ("location", "skills", "exclude_location", "exclude_skills", "exclude_category", "duty", "exclude_duty"):
         vals = _as_list(raw.get(key))[:8]
         if vals:
             out[key] = [value[:80] for value in dict.fromkeys(vals)]
@@ -105,45 +105,103 @@ def clean_filters(raw: dict | None) -> dict:
     return out
 
 
+# Every comparison below lower-cases BOTH sides in SQL itself, so it behaves the same on SQLite and
+# PostgreSQL (Postgres has no COLLATE NOCASE and its LIKE is case-sensitive).
+_LOCATION_SQL = "(' ' || LOWER(REPLACE(REPLACE(REPLACE(j.location, ',', ' '), '/', ' '), '-', ' ')) || ' ')"
+_ENUM_VARIANTS = {  # how stored values may be spelled -> compared after removing spaces and hyphens
+    "Remote": ["remote", "workfromhome", "wfh", "fullyremote"],
+    "Hybrid": ["hybrid"],
+    "On-site": ["onsite", "office", "inoffice", "workfromoffice", "onpremise", "onpremises"],
+    "Full-time": ["fulltime", "permanent"],
+    "Part-time": ["parttime"],
+    "Contract": ["contract", "contractual", "freelance", "temporary"],
+    "Internship": ["internship", "intern", "trainee"],
+    "Entry": ["entry", "entrylevel", "junior", "fresher"],
+    "Mid": ["mid", "midlevel", "intermediate"],
+    "Senior": ["senior"],
+    "Lead": ["lead", "principal", "staff"],
+}
+
+
+def _location_terms(value: str) -> list[str]:
+    """'Bengaluru' -> ['bengaluru', 'bangalore', ...] so data stored either way matches."""
+    from .nlp import CITY_ALIASES  # local import: nlp imports nothing from here, but keep load order simple
+
+    terms = [normalize(value)]
+    for canonical, aliases in CITY_ALIASES.items():
+        if normalize(canonical) == terms[0]:
+            terms.extend(normalize(a) for a in aliases)
+    return [t for t in dict.fromkeys(terms) if t]
+
+
+def _location_clause(values: list[str]) -> tuple[str, list[str]]:
+    """Word match inside the stored location, so 'Hyderabad' also finds 'Gachibowli, Hyderabad, Telangana'."""
+    terms = [term for value in values for term in _location_terms(value)]
+    return "(" + " OR ".join(f"{_LOCATION_SQL} LIKE ?" for _ in terms) + ")", [f"% {t} %" for t in terms]
+
+
+def _enum_clause(column: str, values: list[str]) -> tuple[str, list[str]]:
+    variants = [v for value in values for v in _ENUM_VARIANTS.get(value, [re.sub(r"[\s-]", "", value.lower())])]
+    expr = f"REPLACE(REPLACE(LOWER(j.{column}), '-', ''), ' ', '')"
+    return f"{expr} IN ({','.join('?' * len(variants))})", variants
+
+
 def _where(f: dict) -> tuple[list[str], list[Any]]:
     where, params = ["j.is_active = 1"], []
     for tok in search_tokens(f.get("role")):
-        where.append("j.role_text LIKE ?")
+        where.append("(' ' || LOWER(j.role_text)) LIKE ?")
         params.append(f"% {tok}%")
     for role in f.get("exclude_role", []):
         groups = []
         for tok in search_tokens(role):
             aliases = ROLE_EXCLUSION_ALIASES.get(tok, (tok,))
-            groups.append("(" + " OR ".join("j.role_text LIKE ?" for _ in aliases) + ")")
+            groups.append("(" + " OR ".join("(' ' || LOWER(j.role_text)) LIKE ?" for _ in aliases) + ")")
             params.extend(f"% {alias}%" for alias in aliases)
         if groups:
             where.append("NOT (" + " AND ".join(groups) + ")")
     for tok in search_tokens(f.get("q")):
-        where.append("j.search_text LIKE ?")
+        where.append("(' ' || LOWER(j.search_text)) LIKE ?")
         params.append(f"% {tok}%")
+    # duties: words that must appear in the job's responsibilities, requirements or description
+    for key, negate in (("duty", False), ("exclude_duty", True)):
+        for phrase in f.get(key, []):
+            toks = [t for t in search_tokens(phrase) if len(t) >= 3]
+            if not toks:
+                continue
+            exists = " AND ".join(
+                "(EXISTS (SELECT 1 FROM job_points p WHERE p.job_id = j.id"
+                " AND p.kind IN ('responsibility', 'requirement') AND LOWER(p.text) LIKE ?)"
+                " OR LOWER(j.description) LIKE ?)" for _ in toks)
+            where.append(("NOT " if negate else "") + f"({exists})")
+            for tok in toks:
+                params.extend([f"%{tok}%", f"%{tok}%"])
     if f.get("category"):
-        where.append("j.category = ?")
-        params.append(f["category"])
+        where.append("LOWER(j.category) = ?")
+        params.append(f["category"].lower())
     if f.get("exclude_category"):
-        where.append(f"j.category COLLATE NOCASE NOT IN ({','.join('?' * len(f['exclude_category']))})")
-        params.extend(f["exclude_category"])
+        where.append(f"LOWER(j.category) NOT IN ({','.join('?' * len(f['exclude_category']))})")
+        params.extend(c.lower() for c in f["exclude_category"])
     if f.get("location"):
-        where.append(f"j.location COLLATE NOCASE IN ({','.join('?' * len(f['location']))})")
-        params.extend(f["location"])
+        clause, values = _location_clause(f["location"])
+        where.append(clause)
+        params.extend(values)
     if f.get("exclude_location"):
-        where.append(f"j.location COLLATE NOCASE NOT IN ({','.join('?' * len(f['exclude_location']))})")
-        params.extend(f["exclude_location"])
+        clause, values = _location_clause(f["exclude_location"])
+        where.append("NOT " + clause)
+        params.extend(values)
     for key in ("work_mode", "job_type", "level"):
         if f.get(key):
-            where.append(f"j.{key} = ?")
-            params.append(f[key])
+            clause, values = _enum_clause(key, [f[key]])
+            where.append(clause)
+            params.extend(values)
     for key, column in (
         ("exclude_work_mode", "work_mode"), ("exclude_job_type", "job_type"), ("exclude_level", "level"),
     ):
         values = f.get(key, [])
         if values:
-            where.append(f"j.{column} NOT IN ({','.join('?' * len(values))})")
-            params.extend(values)
+            clause, variants = _enum_clause(column, values)
+            where.append("NOT " + clause)
+            params.extend(variants)
     if f.get("experience") is not None:
         lo = f["experience"]
         hi = f.get("experience_max", lo)

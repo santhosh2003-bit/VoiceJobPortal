@@ -2,8 +2,8 @@ import * as SecureStore from 'expo-secure-store'
 
 // Android emulator reaches the host machine through 10.0.2.2. Set
 // EXPO_PUBLIC_API_URL to your computer's LAN URL to use a physical device.
-// export const API_BASE = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000/api').replace(/\/$/, '')
-export const API_BASE = 'http://localhost:3000/api'
+export const API_BASE = (process.env.EXPO_PUBLIC_API_URL).replace(/\/$/, '')
+
 const TOKEN_KEY = 'voicehire_token'
 const SPEECH_VOICE_KEY = 'voicehire_speech_voice'
 let token = null

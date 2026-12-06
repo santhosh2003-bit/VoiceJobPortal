@@ -144,6 +144,7 @@ def register(body: RegisterIn, conn: sqlite3.Connection = Depends(get_db)) -> di
             "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?) RETURNING id",
             (body.name.strip(), email, hash_password(body.password)),
         )
+        user_id = cur.fetchone()[0]  # read RETURNING before commit: SQLite refuses to commit an unfinished statement
         conn.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(409, "An account with this email already exists.") from None
@@ -152,7 +153,7 @@ def register(body: RegisterIn, conn: sqlite3.Connection = Depends(get_db)) -> di
         if isinstance(exc, IntegrityError):
             raise HTTPException(409, "An account with this email already exists.") from None
         raise
-    return _session({"id": cur.fetchone()[0], "name": body.name.strip(), "email": email})
+    return _session({"id": user_id, "name": body.name.strip(), "email": email})
 
 
 @app.post("/api/auth/login", tags=["auth"])
@@ -199,6 +200,8 @@ def list_jobs(
     skills: str | None = Query(None, description="Comma-separated skills (all must match)"),
     exclude_skills: str | None = Query(None, description="Comma-separated skills to exclude"),
     company: str | None = None,
+    duty: str | None = Query(None, description="Comma-separated phrases that must appear in responsibilities"),
+    exclude_duty: str | None = Query(None, description="Comma-separated responsibility phrases to exclude"),
     posted_within: int | None = Query(None, ge=1, le=365, description="Days"),
     sort: str | None = Query(None, description="relevance, latest, salary_desc or salary_asc"),
     limit: int = Query(100, ge=1, le=200),
@@ -218,7 +221,7 @@ def list_jobs(
         exclude_level=exclude_level,
         level=level, experience=experience, experience_max=experience_max, min_salary=min_salary,
         max_salary=max_salary, exclude_salary_ranges=salary_ranges, skills=skills,
-        exclude_skills=exclude_skills, company=company,
+        exclude_skills=exclude_skills, company=company, duty=duty, exclude_duty=exclude_duty,
         posted_within=posted_within, sort=sort,
     ))
     total, found = repo.search_jobs(conn, f, user["id"], limit)

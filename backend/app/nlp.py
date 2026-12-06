@@ -314,8 +314,13 @@ class Vocab:
                 locations[a] = [canonical]
         for city in cities:
             locations.setdefault(normalize(city), [city])
+        stored = {normalize(city): city for city in cities}
         for alias, targets in REGION_ALIASES.items():
-            locations[alias] = targets
+            # "delhi" means the NCR cities plus any job actually stored as Delhi / New Delhi
+            extra = [stored[name] for name in (alias, "delhi", "new delhi") if "delhi" in alias and name in stored]
+            if alias in stored and stored[alias] not in extra:
+                extra.append(stored[alias])
+            locations[alias] = list(dict.fromkeys([*extra, *targets]))
 
         comp: dict[str, str] = {}
         for name in companies:
@@ -523,7 +528,8 @@ def _posted(t: str, f: dict) -> str:
 
 
 _ROLE_NEGATION = re.compile(
-    r"\b(?:but\s+)?(?:not(?!\s+only\b)|no|without|avoid(?:ing)?|exclude(?:d|ing)?|except|non|"
+    r"\b(?:but\s+)?(?:not(?!\s+only\b)|no|without|avoid(?:ing)?|exclud(?:e|ed|es|ing)|except|non|other than|apart from|"
+    r"anything but|rather than|minus|"
     r"don\s+t\s+(?:want|need|show|include)|do not\s+(?:want|need|show|include)|not interested in)\s+"
 )
 _ROLE_NEGATION_BOUNDARY = re.compile(
@@ -567,6 +573,57 @@ def _excluded_roles(t: str, f: dict, v: Vocab) -> str:
     return t
 
 
+# ------------------------------------------------------------ responsibilities ("jobs where I will build dashboards")
+_DUTY_VERB = (r"(?:work(?:ing)?\s+on|do(?:ing)?|build(?:ing)?|handl(?:e|ing)|manag(?:e|ing)|creat(?:e|ing)|design(?:ing)?"
+              r"|develop(?:ing)?|writ(?:e|ing)|lead(?:ing)?|analy[sz](?:e|ing)|maintain(?:ing)?|test(?:ing)?|run(?:ning)?"
+              r"|be\s+responsible\s+for|be\s+doing|deal(?:ing)?\s+with|take\s+care\s+of)")
+_DUTY_POSITIVE = re.compile(
+    r"\b(?:where|in which)\s+(?:i|you|we|one)\s+(?:will|would|can|get to|have to|need to|must|ll)?\s*" + _DUTY_VERB + r"\s+"
+    r"|\b(?:that|which)\s+(?:involve|involves|include|includes|require you to|requires you to|need you to|are about|is about"
+    r"|focus on|focuses on|deal with|deals with)\s+"
+    r"|\b(?:involving|responsible for|focused on|focusing on)\s+"
+    r"|\bwith\s+(?:responsibilit(?:y|ies)|duties|tasks|work)\s+(?:like|of|such as|including|in|on|around|related to)\s+"
+    r"|\b(?:roles?\s+and\s+)?responsibilit(?:y|ies)\s+(?:like|of|such as|include|including|in|on|around|is|are)\s+"
+    r"|\bduties\s+(?:like|of|such as|include|including|in|on|around)\s+"
+)
+_DUTY_NEGATIVE = re.compile(
+    r"\b(?:that|which)\s+(?:don t|do not|doesn t|does not|dont|doesnt)\s+(?:involve|include|require|need)\s+"
+    r"|\bnot\s+involving\s+"
+    r"|\bwithout\s+(?:any\s+)?(?:responsibilit(?:y|ies)|duties|tasks|work)\s+(?:like|of|such as|in|on|around)\s+"
+    r"|\bno\s+(?:responsibilit(?:y|ies)|duties)\s+(?:like|of|in|on|around)\s+"
+    r"|\bwhere\s+(?:i|you)\s+(?:won t|will not|don t|do not)\s+(?:have to\s+)?" + _DUTY_VERB + r"\s+"
+)
+_DUTY_END = re.compile(r"\s+(?:paying|salary|salaries|package|above|below|under|over|between|but|remote|hybrid|on site|onsite"
+                       r"|full time|part time|internships?|for\s+\d|with\s+\d|and\s+(?:not|no|without|in|paying|remote)"
+                       r"|that|which|who|posted|sorted|sort)\b")
+_DUTY_FILLER = {"a", "an", "the", "some", "any", "of", "on", "with", "and", "or", "to", "for", "things", "stuff", "work",
+                "tasks", "job", "jobs", "role", "roles", "build", "create", "do", "make", "handle", "develop", "write",
+                "use", "using", "doing", "working", "lot", "lots", "daily", "day", "basis", "like", "such", "as", "my", "me"}
+
+
+def _duties(t: str, f: dict, v: Vocab) -> str:
+    for pattern, key in ((_DUTY_NEGATIVE, "exclude_duty"), (_DUTY_POSITIVE, "duty")):
+        while True:
+            m = pattern.search(t)
+            if not m:
+                break
+            rest = t[m.end():]
+            end = _DUTY_END.search(rest)
+            cut = end.start() if end else len(rest)
+            if v.locations:  # stop before "in Hyderabad" so the city stays a location filter
+                for city in v.location_re.finditer(rest[:cut]):
+                    prep = re.search(r"\s+(?:in|at|near|around|from)\s*$", rest[:city.start()])
+                    if prep:
+                        cut = prep.start()
+                        break
+            words = [w for w in rest[:cut].split() if w not in _DUTY_FILLER][:6]
+            phrase = " ".join(words)
+            if phrase:
+                f[key] = list(dict.fromkeys([*f.get(key, []), phrase]))
+            t = t[:m.start()] + " " + rest[cut:]
+    return t
+
+
 _WORK_MODE_ALIASES = {
     "remote": "Remote", "remotely": "Remote", "work from home": "Remote", "from home": "Remote",
     "work from anywhere": "Remote", "wfh": "Remote",
@@ -577,14 +634,17 @@ _JOB_TYPE_ALIASES = {
     "full time": "Full-time", "fulltime": "Full-time", "permanent": "Full-time",
     "part time": "Part-time", "parttime": "Part-time",
     "contract": "Contract", "contractual": "Contract", "freelance": "Contract", "temporary": "Contract",
-    "internship": "Internship", "intern": "Internship", "trainee": "Internship", "traineeship": "Internship",
+    "internship": "Internship", "internships": "Internship", "intern": "Internship", "interns": "Internship",
+    "trainee": "Internship", "trainees": "Internship", "traineeship": "Internship", "traineeships": "Internship",
+    "contracts": "Contract",
 }
 _LEVEL_ALIASES = {
     "senior": "Senior", "sr": "Senior", "junior": "Entry", "jr": "Entry", "entry": "Entry", "entry level": "Entry",
     "mid level": "Mid", "intermediate": "Mid", "mid": "Mid", "lead": "Lead", "principal": "Lead", "staff": "Lead",
 }
 _EXCLUSION_GAP = re.compile(
-    r"[\s,]*(?:(?:and|or)\s+)?(?:(?:the|any|all|only|jobs?|roles?|positions?|openings?|vacancies|"
+    r"[\s,]*(?:(?:and|or)\s+)?(?:(?:[a-z]+\s+){1,2}(?:and|or)\s+)?"  # "excluding sales and marketing": skip an unknown word
+    r"(?:(?:a|an|the|any|all|only|jobs?|roles?|positions?|openings?|vacancies|"
     r"opportunities|type|mode|category|in|at|near|from|of|with|to|for|me|requiring|requires|required|"
     r"using|need|needs)\s+)*"
 )
@@ -631,13 +691,12 @@ def _excluded_facets(t: str, f: dict, v: Vocab) -> str:
                 break
             matched_alias = match.group(1)
             if any(key == "exclude_skills" for key, _ in aliases[matched_alias]):
-                following = tail[match.end():]
-                role_terms = {
-                    token if token in v.role_words else stem(token)
-                    for token in following.split()
-                    if token not in STOPWORDS
-                } & v.role_words
-                if role_terms:
+                # "not java developer" is a role; "not java and python" is two skills: only the very next
+                # word decides, and it must be a role word that is not itself a skill
+                following = tail[match.end():].split()
+                nxt = following[0] if following else ""
+                if nxt and nxt not in STOPWORDS and (nxt in v.role_words or stem(nxt) in v.role_words) \
+                        and nxt not in v.skills:
                     break
             matched.append(match)
             cursor = match.end()
@@ -683,6 +742,26 @@ LEVEL_WORDS = [
     (re.compile(r"\b(?:lead|principal|staff)\b"), "Lead"),
     (re.compile(r"\b(?:mid ?level|mid senior|intermediate|mid)\b"), "Mid"),
 ]
+
+
+_NOT_INCLUDED = re.compile(
+    r"\bnot\s+(?:be\s+)?(?:included|includes|including|part|belonging|related|listed|present)"
+    r"\s+(?:in|of|to|under|with)\s+(?:the\s+|these\s+|those\s+|this\s+|that\s+|any\s+)?"
+    r"|\bnot\s+(?:under|within|among)\s+(?:the\s+|these\s+|those\s+|this\s+|that\s+|any\s+)?"
+)
+
+
+def _work_modes(t: str, f: dict) -> str:
+    """One mode -> work_mode; two ("remote and hybrid") -> exclude the third."""
+    found = list(dict.fromkeys(value for pattern, value in WORK_MODES if pattern.search(t)))
+    for pattern, _ in WORK_MODES:
+        t = pattern.sub(" ", t)
+    if len(found) == 1:
+        f.setdefault("work_mode", found[0])
+    elif len(found) == 2 and "work_mode" not in f:
+        rest = [m for m in ("On-site", "Hybrid", "Remote") if m not in found]
+        f["exclude_work_mode"] = list(dict.fromkeys([*f.get("exclude_work_mode", []), *rest]))
+    return t
 
 
 def _first_of(t: str, f: dict, key: str, rules: list[tuple[re.Pattern, str]]) -> str:
@@ -800,20 +879,22 @@ def parse(text: str, vocab: Vocab | None = None, prepared: bool = False) -> Pars
     """Extract job filters from one sentence."""
     v = vocab or get_vocab()
     t = f" {text if prepared else prepare(text)} "
+    t = _NOT_INCLUDED.sub(" not ", t)  # "not included in developer role" -> "not developer role"
     res = ParseResult()
     f = res.filters
     t = _salary(t, f)
     t = _experience(t, f)
     t = _posted(t, f)
+    t = _duties(t, f, v)
     t = _excluded_facets(t, f, v)
     t = _excluded_roles(t, f, v)
     t = _locations(t, f, v)          # before sort, so "new delhi" is a place
     t = _first_of(t, f, "sort", _SORTS)
-    t = _first_of(t, f, "work_mode", WORK_MODES)
+    t = _work_modes(t, f)
     t = _first_of(t, f, "job_type", JOB_TYPES)
     t = _first_of(t, f, "level", LEVEL_WORDS)
+    t = _category(t, f, v)          # before skills: "data and AI category" is a category, not the AI skill
     t = _company(t, f, v)
     t = _skills(t, f, v)
-    t = _category(t, f, v)
     _role(t, f, v, res)
     return res
