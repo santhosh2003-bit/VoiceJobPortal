@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "VoiceHire",
+    "slug": "voicehire-mobile",
+    "scheme": "voicehire",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Allow VoiceHire to listen for hands-free commands while open, search jobs, and dictate resume details.",
+        "NSSpeechRecognitionUsageDescription": "Allow VoiceHire to transcribe hands-free commands, voice searches, and resume dictation."
+      }
+    },
+    "android": {
+      "package": "com.voicehire.mobile",
+      "usesCleartextTraffic": true,
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "INTERNET",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      "./plugins/withBackendHttp",
+      "./plugins/withCmakeVersion",
+      "./plugins/withVoiceAudioSession",
+      "./plugins/withAndroidSpeechAec",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow VoiceHire to listen for hands-free commands while open, search jobs, and dictate resume details.",
+          "speechRecognitionPermission": "Allow VoiceHire to transcribe hands-free commands, voice searches, and resume dictation.",
+          "androidSpeechServicePackages": [
+            "com.google.android.as"
+          ]
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow VoiceHire to use your location to tell you the local weather when you ask for it."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bab8bf29-7e03-4a5f-bb36-1f3f156794d6"
+      }
+    }
+  }
+}

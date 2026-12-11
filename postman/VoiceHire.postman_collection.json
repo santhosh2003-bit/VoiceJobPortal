@@ -1,0 +1,198 @@
+{
+  "info": {
+    "name": "VoiceHire API",
+    "description": "Voice-assisted job portal API. Run the backend on http://127.0.0.1:8000, then run this collection (Postman app or `postman collection run`). Requests run in order: login stores the token, the voice search stores the result ids used by the follow-up questions.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8000/api" },
+    { "key": "token", "value": "" },
+    { "key": "resultIds", "value": "[]" },
+    { "key": "firstJobId", "value": "1" },
+    { "key": "searchFilters", "value": "{}" },
+    {
+      "key": "sampleWav",
+      "value": "UklGRmQBAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "{{baseUrl}}/health" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('API is up', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+      ] } }]
+    },
+    {
+      "name": "Login (demo account)",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/auth/login",
+        "body": { "mode": "raw", "raw": "{\n  \"email\": \"demo@voicehire.dev\",\n  \"password\": \"Demo@123\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 with a token', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().token).to.be.a('string'); });",
+        "pm.collectionVariables.set('token', pm.response.json().token);"
+      ] } }]
+    },
+    {
+      "name": "Jobs without token is rejected",
+      "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "{{baseUrl}}/jobs" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('401 without login', () => pm.response.to.have.status(401));"
+      ] } }]
+    },
+    {
+      "name": "Filter metadata",
+      "request": { "method": "GET", "url": "{{baseUrl}}/meta" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const m = pm.response.json();",
+        "pm.test('has cities, skills and job count', () => { pm.expect(m.locations).to.include('Hyderabad'); pm.expect(m.skills.length).to.be.above(10); pm.expect(m.total_jobs).to.eql(65); });"
+      ] } }]
+    },
+    {
+      "name": "Jobs - manual filters",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/jobs?role=data analyst&location=Hyderabad&sort=salary_desc",
+          "host": ["{{baseUrl}}"],
+          "path": ["jobs"],
+          "query": [
+            { "key": "role", "value": "data analyst" },
+            { "key": "location", "value": "Hyderabad" },
+            { "key": "sort", "value": "salary_desc" }
+          ]
+        }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const r = pm.response.json();",
+        "pm.test('only Hyderabad data analyst jobs', () => { pm.expect(r.total).to.be.above(0); r.jobs.forEach(j => { pm.expect(j.location).to.eql('Hyderabad'); pm.expect(j.title).to.include('Data Analyst'); }); });",
+        "pm.test('sorted by salary', () => { const s = r.jobs.map(j => j.salary_max); pm.expect(s).to.eql([...s].sort((a, b) => b - a)); });"
+      ] } }]
+    },
+    {
+      "name": "Job detail",
+      "request": { "method": "GET", "url": "{{baseUrl}}/jobs/{{firstJobId}}" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const j = pm.response.json();",
+        "pm.test('full job description', () => ['description', 'responsibilities', 'requirements', 'skills', 'benefits', 'education', 'company_info'].forEach(k => pm.expect(j[k], k).to.not.be.empty));"
+      ] } }]
+    },
+    {
+      "name": "Voice - engine config",
+      "request": { "method": "GET", "url": "{{baseUrl}}/voice/config" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const c = pm.response.json();",
+        "pm.collectionVariables.set('wisprAvailable', String(c.wispr_available));",
+        "pm.test('reports the speech engine', () => pm.expect(['wispr', 'browser']).to.include(c.default_provider));"
+      ] } }]
+    },
+    {
+      "name": "Voice - transcribe with Wispr Flow",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/voice/transcribe",
+        "body": { "mode": "raw", "raw": "{\n  \"audio\": \"{{sampleWav}}\",\n  \"language\": \"en-IN\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "if (pm.collectionVariables.get('wisprAvailable') === 'true') {",
+        "  pm.test('Wispr Flow transcribed the audio', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().provider).to.eql('wispr'); });",
+        "} else {",
+        "  pm.test('503 until WISPR_API_KEY is set', () => pm.response.to.have.status(503));",
+        "}"
+      ] } }]
+    },
+    {
+      "name": "Assistant - voice search",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/assistant",
+        "body": { "mode": "raw", "raw": "{\n  \"text\": \"Show me data analyst jobs in Hyderabad with 2 years experience\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const r = pm.response.json();",
+        "pm.test('filters detected from speech', () => { pm.expect(r.intent).to.eql('search'); pm.expect(r.filters.role).to.eql('data analyst'); pm.expect(r.filters.location).to.eql(['Hyderabad']); pm.expect(r.filters.experience).to.eql(2); });",
+        "pm.test('matching jobs and a spoken reply', () => { pm.expect(r.total).to.be.above(0); pm.expect(r.reply).to.include('I found'); pm.expect(r.segments.length).to.be.above(0); });",
+        "pm.collectionVariables.set('resultIds', JSON.stringify(r.jobs.map(j => j.id)));",
+        "pm.collectionVariables.set('searchFilters', JSON.stringify(r.filters));",
+        "pm.collectionVariables.set('firstJobId', String(r.jobs[0].id));"
+      ] } }]
+    },
+    {
+      "name": "Assistant - open the first job",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/assistant",
+        "body": { "mode": "raw", "raw": "{\n  \"text\": \"open the first job\",\n  \"filters\": {{searchFilters}},\n  \"result_ids\": {{resultIds}}\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const r = pm.response.json();",
+        "pm.test('opens job 1 with an overview', () => { pm.expect(r.intent).to.eql('open_job'); pm.expect(String(r.job.id)).to.eql(pm.collectionVariables.get('firstJobId')); pm.expect(r.segments[0].section).to.eql('overview'); });"
+      ] } }]
+    },
+    {
+      "name": "Assistant - ask for requirements",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/assistant",
+        "body": { "mode": "raw", "raw": "{\n  \"text\": \"what are the requirements\",\n  \"result_ids\": {{resultIds}},\n  \"current_job_id\": {{firstJobId}}\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const r = pm.response.json();",
+        "pm.test('reads the requirements section', () => { pm.expect(r.intent).to.eql('job_section'); pm.expect(r.section).to.eql('requirements'); pm.expect(r.reply).to.include(r.job.requirements[1].replace(/\\.$/, '')); });"
+      ] } }]
+    },
+    {
+      "name": "Assistant - refine (only hybrid)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/assistant",
+        "body": { "mode": "raw", "raw": "{\n  \"text\": \"only hybrid ones\",\n  \"filters\": {{searchFilters}},\n  \"result_ids\": {{resultIds}}\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const r = pm.response.json();",
+        "pm.test('keeps the role and adds work mode', () => { pm.expect(r.filters.role).to.eql('data analyst'); pm.expect(r.filters.work_mode).to.eql('Hybrid'); r.jobs.forEach(j => pm.expect(j.work_mode).to.eql('Hybrid')); });"
+      ] } }]
+    },
+    {
+      "name": "Assistant - parse only (debug)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/assistant/parse",
+        "body": { "mode": "raw", "raw": "{\n  \"text\": \"remote react developer jobs in bangalore above 12 LPA posted this week\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const f = pm.response.json().filters;",
+        "pm.test('every filter extracted', () => pm.expect(f).to.eql({ min_salary: 12, posted_within: 7, location: ['Bengaluru'], work_mode: 'Remote', skills: ['React'], role: 'developer' }));"
+      ] } }]
+    },
+    {
+      "name": "Apply to the first job",
+      "request": { "method": "POST", "url": "{{baseUrl}}/jobs/{{firstJobId}}/apply" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('application stored', () => pm.expect(pm.response.json().applied).to.eql(true));"
+      ] } }]
+    },
+    {
+      "name": "My applications",
+      "request": { "method": "GET", "url": "{{baseUrl}}/applications" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const ids = pm.response.json().map(a => String(a.job.id));",
+        "pm.test('contains the applied job', () => pm.expect(ids).to.include(pm.collectionVariables.get('firstJobId')));"
+      ] } }]
+    }
+  ]
+}
